@@ -1,0 +1,8 @@
+{
+  "modid": "spirecoop",
+  "name": "Spire Coop - Development Diagnostics",
+  "author_list": ["Spire Coop contributors"],
+  "description": "仅原版内容联机项目的只读开发诊断；尚未实现多人战斗。F8 显示或隐藏状态面板，F9 保存 JSON 诊断快照。不会禁用其他模组；兼容性尚未验证。使用 -Dspirecoop.logs=<目录> 指定快照目录。MULTIPLAYER COMBAT IS NOT IMPLEMENTED.",
+  "version": "0.1.0",
+  "dependencies": ["basemod"]
+}

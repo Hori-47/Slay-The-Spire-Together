@@ -1,0 +1,7 @@
+{
+  "javaHome": "C:/path/to/jdk8",
+  "gameDir": "E:/Program Files (x86)/Steam/steamapps/common/SlayTheSpire",
+  "modTheSpireJar": "E:/Program Files (x86)/Steam/steamapps/workshop/content/646570/1605060445/ModTheSpire.jar",
+  "baseModJar": "E:/Program Files (x86)/Steam/steamapps/workshop/content/646570/1605833019/BaseMod.jar",
+  "workDir": "C:/path/to/spire-coop-work"
+}

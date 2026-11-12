@@ -1,0 +1,81 @@
+package io.spirecoop.mod;
+
+import basemod.BaseMod;
+import basemod.interfaces.PostInitializeSubscriber;
+import basemod.interfaces.PostRenderSubscriber;
+import basemod.interfaces.PostUpdateSubscriber;
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.Input;
+import com.badlogic.gdx.graphics.g2d.SpriteBatch;
+import com.evacipated.cardcrawl.modthespire.lib.SpireInitializer;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import java.util.List;
+
+/** Development diagnostics only. No networking, patches, or gameplay mutations. */
+@SpireInitializer
+public final class SpireCoopMod implements PostInitializeSubscriber,
+        PostUpdateSubscriber, PostRenderSubscriber {
+    public static final String MOD_ID = "spirecoop";
+    private static final Logger LOG = LogManager.getLogger(SpireCoopMod.class.getName());
+    private final SnapshotWriter writer = new SnapshotWriter();
+    private final DiagnosticsOverlay overlay = new DiagnosticsOverlay();
+    private boolean panelVisible;
+    private boolean renderingFailed;
+    private List<String> loadedMods;
+
+    public static void initialize() {
+        BaseMod.subscribe(new SpireCoopMod());
+    }
+
+    @Override
+    public void receivePostInitialize() {
+        loadedMods = SnapshotCollector.loadedModIds();
+        LOG.info("Spire Coop development diagnostics loaded. MULTIPLAYER COMBAT IS NOT IMPLEMENTED.");
+        LOG.info("F8: diagnostic panel; F9: read-only JSON snapshot. Output: " + writer.directory());
+        LOG.info("Target scope: vanilla content only. This build does not enforce content restrictions.");
+        LOG.info("Loaded mods: " + loadedMods);
+        for (String id : loadedMods) {
+            if (!MOD_ID.equalsIgnoreCase(id) && !"basemod".equalsIgnoreCase(id)
+                    && !"modthespire".equalsIgnoreCase(id)) {
+                LOG.warn("Other mod detected: " + id
+                        + ". This project's target is vanilla content; compatibility is not verified."
+                        + " No mods have been disabled or changed.");
+            }
+        }
+    }
+
+    @Override
+    public void receivePostUpdate() {
+        if (Gdx.input == null) {
+            return;
+        }
+        if (Gdx.input.isKeyJustPressed(Input.Keys.F8)) {
+            panelVisible = !panelVisible;
+        }
+        if (Gdx.input.isKeyJustPressed(Input.Keys.F9)) {
+            try {
+                // Copy primitive values on the game thread; the writer never touches live game objects.
+                writer.write(SnapshotCollector.capture(loadedMods));
+            } catch (RuntimeException exception) {
+                writer.reportFailure("Snapshot capture failed: " + exception.getClass().getSimpleName());
+                LOG.error("Could not capture diagnostic snapshot", exception);
+            }
+        }
+    }
+
+    @Override
+    public void receivePostRender(SpriteBatch batch) {
+        if (!panelVisible || renderingFailed) {
+            return;
+        }
+        try {
+            overlay.render(batch, writer.status());
+        } catch (RuntimeException exception) {
+            // A diagnostic UI failure must not break a run or spam an error every frame.
+            renderingFailed = true;
+            LOG.error("Diagnostic overlay disabled after rendering error; F9 remains available", exception);
+        }
+    }
+}
