@@ -1,0 +1,394 @@
+package io.spirecoop.mod;
+
+import com.megacrit.cardcrawl.actions.GameActionManager;
+import com.megacrit.cardcrawl.cards.AbstractCard;
+import com.megacrit.cardcrawl.cards.CardGroup;
+import com.megacrit.cardcrawl.cards.CardQueueItem;
+import com.megacrit.cardcrawl.cards.SoulGroup;
+import com.megacrit.cardcrawl.cards.red.Bash;
+import com.megacrit.cardcrawl.cards.red.Defend_Red;
+import com.megacrit.cardcrawl.cards.red.Strike_Red;
+import com.megacrit.cardcrawl.cards.green.Survivor;
+import com.megacrit.cardcrawl.characters.AbstractPlayer;
+import com.megacrit.cardcrawl.core.CardCrawlGame;
+import com.megacrit.cardcrawl.dungeons.AbstractDungeon;
+import com.megacrit.cardcrawl.map.MapRoomNode;
+import com.megacrit.cardcrawl.monsters.AbstractMonster;
+import com.megacrit.cardcrawl.monsters.MonsterGroup;
+import com.megacrit.cardcrawl.monsters.exordium.AcidSlime_S;
+import com.megacrit.cardcrawl.powers.AbstractPower;
+import com.megacrit.cardcrawl.random.Random;
+import com.megacrit.cardcrawl.rooms.AbstractRoom;
+import com.megacrit.cardcrawl.rooms.MonsterRoom;
+import com.megacrit.cardcrawl.screens.select.HandCardSelectScreen;
+import com.megacrit.cardcrawl.ui.panels.EnergyPanel;
+import com.megacrit.cardcrawl.core.OverlayMenu;
+import com.megacrit.cardcrawl.ui.panels.TopPanel;
+import io.spirecoop.core.AsyncActionAdapter;
+import io.spirecoop.core.OrderedCommand;
+import io.spirecoop.core.PlayerChoice;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Controlled integration fixture, NOT the general combat runtime. Runs original
+ * card implementations through their original action manager. The closed content
+ * set is intentional: unsupported actions fail instead of claiming compatibility.
+ * All methods are called by ActionPump on the game thread.
+ */
+final class VanillaCombatAdapter implements AsyncActionAdapter {
+    static final String SCOPE = "controlled-vanilla-card-chain";
+    private final LinkedHashMap<String, Actor> actors = new LinkedHashMap<String, Actor>();
+    private final LinkedHashMap<Field, Object> globals = new LinkedHashMap<Field, Object>();
+    private final IdentityHashMap<AbstractCard, String> identities = new IdentityHashMap<AbstractCard, String>();
+    private final MonsterRoom room = new MonsterRoom();
+    private final MapRoomNode node = new MapRoomNode(0, 0);
+    private AbstractMonster enemy;
+    private Actor active;
+    private long currentSequence;
+    private boolean completed = true;
+    private boolean choiceWaiting;
+    private boolean choiceConsumed;
+
+    VanillaCombatAdapter() {
+        node.room = room;
+        room.phase = AbstractRoom.RoomPhase.COMBAT;
+        put("currMapNode", node);
+        put("ascensionLevel", 0);
+        put("isScreenUp", false);
+        put("screen", AbstractDungeon.CurrentScreen.NONE);
+        put("previousScreen", null);
+        put("effectList", new ArrayList<Object>());
+        put("effectsQueue", new ArrayList<Object>());
+        put("topLevelEffects", new ArrayList<Object>());
+        put("topLevelEffectsQueue", new ArrayList<Object>());
+        String[] rngNames = {"monsterRng", "mapRng", "eventRng", "merchantRng", "cardRng",
+                "treasureRng", "relicRng", "potionRng", "monsterHpRng", "aiRng", "shuffleRng",
+                "cardRandomRng", "miscRng"};
+        for (int i = 0; i < rngNames.length; i++) { put(rngNames[i], new Random(20261112L + i)); }
+        try (GlobalScope ignored = new GlobalScope(globals)) {
+            enemy = new AcidSlime_S(800.0f, 300.0f, 0);
+            // Test configuration, avoiding death/reward transitions in a menu-hosted fixture.
+            enemy.currentHealth = 100;
+            enemy.maxHealth = 100;
+            enemy.setMove((byte) 1, AbstractMonster.Intent.ATTACK, 3);
+            room.monsters = new MonsterGroup(enemy);
+            createActor("A");
+            createActor("B");
+        }
+        add("A", "A/bash", new Bash());
+        add("A", "A/defend", new Defend_Red());
+        add("B", "B/strike", new Strike_Red());
+        add("B", "B/defend", new Defend_Red());
+        add("B", "B/survivor", new Survivor());
+        add("B", "B/spare-1", new Strike_Red());
+        add("B", "B/spare-2", new Defend_Red());
+    }
+
+    private void createActor(String id) {
+        AbstractPlayer player = CardCrawlGame.characterManager
+                .getCharacter(AbstractPlayer.PlayerClass.IRONCLAD).newInstance();
+        // No relics, potions, or generated cards in this deliberately closed fixture.
+        player.relics.clear();
+        player.masterDeck.clear();
+        player.hand.clear();
+        player.drawPile.clear();
+        player.discardPile.clear();
+        player.exhaustPile.clear();
+        player.limbo.clear();
+        player.energy.energyMaster = 3;
+        player.energy.energy = 3;
+        Actor actor = new Actor(id, player);
+        actors.put(id, actor);
+        LinkedHashMap<Field, Object> initial = new LinkedHashMap<Field, Object>();
+        initial.put(field(AbstractDungeon.class, "player"), player);
+        try (GlobalScope ignored = new GlobalScope(initial)) {
+            actor.overlay = new OverlayMenu(player);
+            actor.topPanel = new TopPanel();
+            actor.topPanel.setPlayerName();
+        }
+    }
+
+    private void add(String owner, String stableId, AbstractCard card) {
+        identities.put(card, stableId);
+        actors.get(owner).player.hand.addToBottom(card);
+    }
+
+    static byte[] cardPayload(String cardId) { return cardId.getBytes(StandardCharsets.UTF_8); }
+
+    @Override public void start(OrderedCommand ordered) {
+        if (!completed) { throw new IllegalStateException("Previous action is unfinished"); }
+        if (!"PLAY_CARD".equals(ordered.getCommand().getType())) {
+            throw new IllegalArgumentException("Fixture supports PLAY_CARD only");
+        }
+        Actor owner = actors.get(ordered.getCommand().getPlayerId());
+        if (owner == null) { throw new IllegalArgumentException("Unknown player"); }
+        String id = decode(ordered.getCommand().getPayload());
+        AbstractCard card = find(owner.player.hand, id);
+        if (card == null || !(card instanceof Bash || card instanceof Strike_Red
+                || card instanceof Defend_Red || card instanceof Survivor)) {
+            throw new IllegalArgumentException("Unsupported card or card not in owner's hand");
+        }
+        try (ActorScope ignored = new ActorScope(owner)) {
+            if (!idle(owner)) { throw new IllegalStateException("Owner has unfinished game actions"); }
+            owner.player.hand.applyPowers();
+            card.calculateCardDamage(enemy);
+            AbstractMonster target = card.target == AbstractCard.CardTarget.ENEMY ? enemy : null;
+            if (!card.canUse(owner.player, target)) { throw new IllegalArgumentException("Illegal card use"); }
+            owner.manager.cardQueue.add(new CardQueueItem(card, target));
+        }
+        active = owner;
+        currentSequence = ordered.getGlobalSequence();
+        choiceWaiting = false;
+        choiceConsumed = false;
+        completed = false;
+    }
+
+    @Override public Progress poll() {
+        if (active == null || completed) { throw new IllegalStateException("No running action"); }
+        try (ActorScope ignored = new ActorScope(active)) {
+            // The original action manager does not itself wait for hand selection.
+            if (AbstractDungeon.isScreenUp) { return pendingChoice(); }
+            active.manager.update();
+            active.souls.update();
+            if (AbstractDungeon.isScreenUp) { return pendingChoice(); }
+            if (idle(active)) {
+                completed = true;
+                return Progress.complete();
+            }
+            return Progress.running();
+        }
+    }
+
+    private Progress pendingChoice() {
+        if (AbstractDungeon.screen != AbstractDungeon.CurrentScreen.HAND_SELECT || choiceConsumed
+                || active.selection.numCardsToSelect != 1 || active.selection.upTo
+                || active.selection.canPickZero) {
+            throw new IllegalStateException("Unsupported choice screen");
+        }
+        choiceWaiting = true;
+        return Progress.waitingForChoice(active.id, 1);
+    }
+
+    @Override public void resolveChoice(PlayerChoice choice) {
+        if (!choiceWaiting || completed || !active.id.equals(choice.getPlayerId())
+                || choice.getActionSequence() != currentSequence || choice.getChoiceId() != 1) {
+            throw new IllegalArgumentException("Choice does not match current owner/action");
+        }
+        AbstractCard selected = find(active.player.hand, decode(choice.getPayload()));
+        if (selected == null) { throw new IllegalArgumentException("Selected card not in owner's hand"); }
+        try (ActorScope ignored = new ActorScope(active)) {
+            if (AbstractDungeon.screen != AbstractDungeon.CurrentScreen.HAND_SELECT) {
+                throw new IllegalStateException("Hand selection is not open");
+            }
+            active.player.hand.removeCard(selected);
+            active.selection.selectedCards.addToBottom(selected);
+            active.selection.numSelected = 1;
+            // Original DiscardAction consumes selectedCards on the next update.
+            active.selection.wereCardsRetrieved = false;
+            AbstractDungeon.isScreenUp = false;
+            AbstractDungeon.screen = AbstractDungeon.CurrentScreen.NONE;
+            active.overlay.hideBlackScreen();
+        }
+        choiceWaiting = false;
+        choiceConsumed = true;
+    }
+
+    private boolean idle(Actor actor) {
+        GameActionManager manager = actor.manager;
+        return manager.currentAction == null && manager.actions.isEmpty() && manager.preTurnActions.isEmpty()
+                && manager.cardQueue.isEmpty() && manager.monsterQueue.isEmpty() && !manager.usingCard
+                && manager.phase == GameActionManager.Phase.WAITING_ON_USER
+                && actor.player.cardInUse == null && !AbstractDungeon.isScreenUp && !SoulGroup.isActive();
+    }
+
+    /** Canonical only for the documented closed fixture, not arbitrary vanilla combat. */
+    @Override public byte[] canonicalBytes() {
+        if (!completed) { throw new IllegalStateException("Snapshot before action completion"); }
+        try {
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            DataOutputStream out = new DataOutputStream(buffer);
+            out.writeUTF(SCOPE + "/v1");
+            out.writeLong(currentSequence);
+            for (Actor actor : actors.values()) {
+                try (ActorScope ignored = new ActorScope(actor)) {
+                    if (!idle(actor)) { throw new IllegalStateException("Snapshot contains active work"); }
+                    out.writeUTF(actor.id);
+                    out.writeInt(actor.player.currentHealth);
+                    out.writeInt(actor.player.maxHealth);
+                    out.writeInt(actor.player.currentBlock);
+                    out.writeInt(EnergyPanel.totalCount);
+                    out.writeInt(actor.player.cardsPlayedThisTurn);
+                    writePowers(out, actor.player.powers);
+                    writePile(out, actor.player.hand);
+                    writePile(out, actor.player.drawPile);
+                    writePile(out, actor.player.discardPile);
+                    writePile(out, actor.player.exhaustPile);
+                    writePile(out, actor.player.limbo);
+                    for (Field f : actor.statistics.keySet()) {
+                        out.writeUTF(f.getName());
+                        out.writeInt(f.getInt(null));
+                    }
+                    for (AbstractCard card : actor.manager.cardsPlayedThisCombat) {
+                        out.writeUTF(identity(card));
+                    }
+                    out.writeUTF("/history-end");
+                }
+            }
+            out.writeUTF("enemy/0");
+            out.writeUTF(enemy.id);
+            out.writeInt(enemy.currentHealth);
+            out.writeInt(enemy.maxHealth);
+            out.writeInt(enemy.currentBlock);
+            writePowers(out, enemy.powers);
+            for (Map.Entry<Field, Object> entry : globals.entrySet()) {
+                if (entry.getValue() instanceof Random) {
+                    Random rng = (Random) entry.getValue();
+                    out.writeUTF(entry.getKey().getName());
+                    out.writeInt(rng.counter);
+                    out.writeLong(rng.random.getState(0));
+                    out.writeLong(rng.random.getState(1));
+                }
+            }
+            out.flush();
+            return buffer.toByteArray();
+        } catch (IOException | IllegalAccessException exception) { throw new IllegalStateException(exception); }
+    }
+
+    private void writePile(DataOutputStream out, CardGroup pile) throws IOException {
+        out.writeInt(pile.size());
+        for (AbstractCard card : pile.group) {
+            out.writeUTF(identity(card));
+            out.writeUTF(card.cardID);
+            out.writeInt(card.timesUpgraded);
+            out.writeInt(card.cost);
+            out.writeInt(card.costForTurn);
+            out.writeInt(card.baseDamage);
+            out.writeInt(card.baseBlock);
+            out.writeInt(card.baseMagicNumber);
+        }
+    }
+
+    private static void writePowers(DataOutputStream out, Iterable<AbstractPower> powers) throws IOException {
+        for (AbstractPower power : powers) { out.writeUTF(power.ID); out.writeInt(power.amount); }
+        out.writeUTF("/powers-end");
+    }
+
+    private String identity(AbstractCard card) {
+        String id = identities.get(card);
+        if (id == null) { throw new IllegalStateException("Unregistered generated card"); }
+        return id;
+    }
+
+    private AbstractCard find(CardGroup pile, String id) {
+        for (AbstractCard card : pile.group) { if (identity(card).equals(id)) { return card; } }
+        return null;
+    }
+
+    private static String decode(byte[] payload) {
+        if (payload.length == 0 || payload.length > 128) { throw new IllegalArgumentException("Invalid card ID"); }
+        String id = new String(payload, StandardCharsets.UTF_8);
+        if (!java.util.Arrays.equals(payload, id.getBytes(StandardCharsets.UTF_8))) {
+            throw new IllegalArgumentException("Invalid UTF-8 card ID");
+        }
+        return id;
+    }
+
+    int enemyHealth() { return enemy.currentHealth; }
+    int energy(String id) { return actors.get(id).energy; }
+    int block(String id) { return actors.get(id).player.currentBlock; }
+    int discardCount(String id) { return actors.get(id).player.discardPile.size(); }
+    boolean discarded(String owner, String card) { return find(actors.get(owner).player.discardPile, card) != null; }
+    int vulnerable() { return enemy.hasPower("Vulnerable") ? enemy.getPower("Vulnerable").amount : 0; }
+
+    private void put(String name, Object value) { globals.put(field(AbstractDungeon.class, name), value); }
+
+    private static Field field(Class<?> type, String name) {
+        try { Field f = type.getDeclaredField(name); f.setAccessible(true); return f; }
+        catch (ReflectiveOperationException e) { throw new IllegalStateException(type.getName() + "." + name, e); }
+    }
+
+    private final class ActorScope implements AutoCloseable {
+        private final Actor actor;
+        private final GlobalScope scope;
+        private final int oldEnergy;
+        private final SoulGroup oldSouls;
+        ActorScope(Actor owner) {
+            actor = owner;
+            LinkedHashMap<Field, Object> context = new LinkedHashMap<Field, Object>(globals);
+            context.put(field(AbstractDungeon.class, "player"), owner.player);
+            context.put(field(AbstractDungeon.class, "actionManager"), owner.manager);
+            context.put(field(AbstractDungeon.class, "handCardSelectScreen"), owner.selection);
+            context.put(field(AbstractDungeon.class, "overlayMenu"), owner.overlay);
+            context.put(field(AbstractDungeon.class, "topPanel"), owner.topPanel);
+            context.put(field(AbstractDungeon.class, "isScreenUp"), owner.screenUp);
+            context.put(field(AbstractDungeon.class, "screen"), owner.screen);
+            context.putAll(owner.statistics);
+            oldEnergy = EnergyPanel.totalCount;
+            oldSouls = room.souls;
+            scope = new GlobalScope(context);
+            room.souls = owner.souls;
+            EnergyPanel.totalCount = owner.energy;
+        }
+        @Override public void close() {
+            try {
+                actor.energy = EnergyPanel.totalCount;
+                actor.screenUp = AbstractDungeon.isScreenUp;
+                actor.screen = AbstractDungeon.screen;
+                for (Field f : actor.statistics.keySet()) { actor.statistics.put(f, f.get(null)); }
+            } catch (IllegalAccessException e) { throw new IllegalStateException(e); }
+            finally { EnergyPanel.totalCount = oldEnergy; room.souls = oldSouls; scope.close(); }
+        }
+    }
+
+    private static final class Actor {
+        final String id;
+        final AbstractPlayer player;
+        final GameActionManager manager = new GameActionManager();
+        final SoulGroup souls = new SoulGroup();
+        final HandCardSelectScreen selection = new HandCardSelectScreen();
+        final LinkedHashMap<Field, Object> statistics = new LinkedHashMap<Field, Object>();
+        OverlayMenu overlay;
+        TopPanel topPanel;
+        int energy = 3;
+        boolean screenUp;
+        AbstractDungeon.CurrentScreen screen = AbstractDungeon.CurrentScreen.NONE;
+        Actor(String id, AbstractPlayer player) {
+            this.id = id;
+            this.player = player;
+            // Stable ordering, including static counters used by original card actions.
+            java.util.TreeMap<String, Field> sorted = new java.util.TreeMap<String, Field>();
+            for (Field f : GameActionManager.class.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers()) && !Modifier.isFinal(f.getModifiers())
+                        && f.getType() == int.class) { f.setAccessible(true); sorted.put(f.getName(), f); }
+            }
+            for (Field f : sorted.values()) { statistics.put(f, "turn".equals(f.getName()) ? 1 : 0); }
+        }
+    }
+
+    /** Restore every swapped global even when a vanilla action throws. */
+    private static final class GlobalScope implements AutoCloseable {
+        private final LinkedHashMap<Field, Object> previous = new LinkedHashMap<Field, Object>();
+        GlobalScope(Map<Field, Object> values) {
+            try {
+                for (Map.Entry<Field, Object> entry : values.entrySet()) {
+                    previous.put(entry.getKey(), entry.getKey().get(null));
+                    entry.getKey().set(null, entry.getValue());
+                }
+            } catch (IllegalAccessException | RuntimeException e) { close(); throw new IllegalStateException(e); }
+        }
+        @Override public void close() {
+            try { for (Map.Entry<Field, Object> entry : previous.entrySet()) { entry.getKey().set(null, entry.getValue()); } }
+            catch (IllegalAccessException e) { throw new IllegalStateException(e); }
+        }
+    }
+}

@@ -24,6 +24,7 @@ public final class SpireCoopMod implements PostInitializeSubscriber,
     private boolean panelVisible;
     private boolean renderingFailed;
     private List<String> loadedMods;
+    private final CombatHarness harness = new CombatHarness();
 
     public static void initialize() {
         BaseMod.subscribe(new SpireCoopMod());
@@ -48,6 +49,7 @@ public final class SpireCoopMod implements PostInitializeSubscriber,
 
     @Override
     public void receivePostUpdate() {
+        harness.tick();
         if (Gdx.input == null) {
             return;
         }
