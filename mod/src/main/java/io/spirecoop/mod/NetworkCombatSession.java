@@ -50,14 +50,15 @@ final class NetworkCombatSession implements AutoCloseable {
                     new PlayerChoice(session, choice.getOwnerId(), reportedChoice, choice.getChoiceId(), new byte[0])));
         }
         for (ActionPump.Completion completion : pump.completionsAfter(acknowledged)) {
+            StateTraceRecorder.record(game,completion.getSequence(),completion.getStateHash());
             hashes.add(completion.getStateHash()); acknowledged = completion.getSequence();
             peer.send(WireMessage.checksum(session, owner, acknowledged, completion.getStateHash()));
         }
-        if (game.won() && committed == acknowledged && !finishSent) {
+        if (game.finished() && committed == acknowledged && !finishSent) {
             peer.send(WireMessage.ready(session, owner)); finishSent = true;
         }
     }
-    boolean canAct() { return ready && !proposalPending && !game.won() && !game.ended(owner)
+    boolean canAct() { return ready && !proposalPending && !game.finished() && game.alive(owner) && !game.ended(owner)
             && pump.getAcceptedSequence() == acknowledged && acknowledged == committed; }
     boolean choosing() { ActionPump.PendingChoice choice = pump.getPendingChoice();
         return choice != null && owner.equals(choice.getOwnerId()) && !choiceSubmitted; }
@@ -70,7 +71,7 @@ final class NetworkCombatSession implements AutoCloseable {
             choiceSubmitted = true; return true;
         }
         if (!canAct() || !game.canPlay(owner, card)) { return false; }
-        send("PLAY_CARD", VanillaCombatAdapter.cardPayload(card)); return true;
+        send("PLAY_CARD", game.playPayload(owner, card)); return true;
     }
     void endTurn() { if (canAct()) { send("END_TURN", new byte[0]); } }
     private void send(String type, byte[] payload) {
@@ -85,8 +86,8 @@ final class NetworkCombatSession implements AutoCloseable {
     }
     long committed() { return committed; }
     boolean finished() { return finished; }
-    String state() { return finished ? "胜利" : !ready ? "等待队友连接" : choosing() ? "选择一张手牌弃置"
-            : game.ended(owner) ? "已结束回合，等待队友" : canAct() ? "请选择手牌" : "正在同步与结算"; }
+    String state() { return finished ? (game.won() ? "胜利" : "全队倒下") : !ready ? "等待队友连接" : choosing() ? "选择一张手牌弃置"
+            : !game.alive(owner) ? "已倒下，等待队友" : game.ended(owner) ? "已结束回合，等待队友" : canAct() ? "请选择手牌" : "正在同步与结算"; }
     private static void require(boolean value, String message) { if (!value) { throw new IllegalStateException(message); } }
     public void close() { peer.close(); }
 }

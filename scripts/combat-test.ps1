@@ -3,7 +3,7 @@ param(
     [ValidateRange(10, 3600)][int]$TimeoutSeconds = 90,
     [switch]$FastMode,
     [int]$NetworkPort = 0,
-    [ValidateSet('', 'A', 'B')][string]$NetworkPlayer = '',
+    [ValidateSet('', 'A', 'B', 'C', 'D')][string]$NetworkPlayer = '',
     [string]$NetworkSession = '',
     [string]$NetworkToken = '',
     [string]$ReplayFile = '',
@@ -11,10 +11,12 @@ param(
     [switch]$SandboxAuto,
     [switch]$Interactive,
     [switch]$SandboxReplay,
-    [string]$NetworkHost = '127.0.0.1'
+    [string]$NetworkHost = '127.0.0.1',
+    [ValidateSet('basic','generated','overflow','poison','poison-kill','targets','fallen','defeat','retarget','party3','party4','party4choice')][string]$Fixture = 'basic'
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Fixture -ne 'basic' -and ($SandboxAuto -or $Interactive -or $SandboxReplay)) { throw '扩展内容场景仅支持固定脚本测试及回放' }
 Set-StrictMode -Version Latest
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if (!$SettingsFile) { $SettingsFile = Join-Path $repo 'local.settings.json' }
@@ -56,8 +58,10 @@ $stderr = Join-Path $runtime "game-$runId.stderr.log"
 $distReport = Join-Path $repo "dist/combat-test-$mode.json"
 if ($NetworkPlayer) { $distReport = Join-Path $repo "dist/combat-network-$NetworkPlayer.json" }
 if ($ReplayFile) { $distReport = Join-Path $repo 'dist/combat-replay.json' }
+if ($SandboxReplay) { $distReport = Join-Path $repo 'dist/combat-replay-sandbox.json' }
 if ($SandboxAuto -or $Interactive) { $distReport = Join-Path $repo "dist/sandbox-$NetworkPlayer.json" }
 if ($Interactive) { $distReport = Join-Path $repo "dist/manual-sandbox-$NetworkPlayer.json" }
+if ($Fixture -ne 'basic') { $distReport = $distReport.Replace('.json', "-$Fixture.json") }
 $process = $null
 $gameResult = $null
 $passed = $false
@@ -85,7 +89,7 @@ try {
     Set-Content -LiteralPath (Join-Path $runtime 'harness-marker.txt') -Value $runId -NoNewline -Encoding utf8
     . (Join-Path $PSScriptRoot 'runtime-fingerprint.ps1')
     $runtimeHash = Get-SpireRuntimeFingerprint -GameJar (Join-Path $runtime 'desktop-1.0.jar') `
-        -BaseModJar (Join-Path $runtime 'mods/BaseMod.jar') -ModTheSpireJar (Join-Path $runtime 'ModTheSpire.jar') -ModJar $copiedArtifact
+        -BaseModJar (Join-Path $runtime 'mods/BaseMod.jar') -ModTheSpireJar (Join-Path $runtime 'ModTheSpire.jar') -ModJar $copiedArtifact -Fixture $Fixture
     if ($NetworkContentHash -and $runtimeHash -cne $NetworkContentHash) { throw '复制后的运行依赖指纹不一致' }
 
     $java = Join-Path $runtime 'jre/bin/java.exe'
@@ -95,6 +99,7 @@ try {
         ('-Djava.io.tmpdir="' + (Join-Path $runtime 'temp') + '"'),
         ('-Dspirecoop.logs="' + (Join-Path $runtime 'logs') + '"'),
         '-Dspirecoop.harness=vanilla-combat-v1',
+        ('-Dspirecoop.fixture=' + $Fixture),
         ('-Dspirecoop.testRoot="' + $runtime + '"'),
         ('-Dspirecoop.runId=' + $runId),
         ('-Dspirecoop.fastMode=' + $fastValue),
@@ -151,6 +156,7 @@ try {
             if ([string]$gameResult.scope -cne $expectedScope) {
                 throw '测试结果 scope 不是预期的真实原版卡牌链测试。'
             }
+            if (!$SandboxAuto -and !$Interactive -and !$SandboxReplay -and [string]$gameResult.fixture -cne $Fixture) { throw '实际测试场景不匹配' }
             if ([string]$gameResult.status -cne 'passed') {
                 throw "游戏内测试报告失败：$($gameResult.status)"
             }
@@ -208,6 +214,7 @@ if (!$report.Contains('checks')) { $report['checks'] = @() }
 if (!$report.Contains('gameFrames')) { $report['gameFrames'] = 0 }
 $report['runId'] = $runId
 $report['artifactSha256'] = $artifactHash
+$report['fixture'] = $Fixture
 $report['status'] = if ($passed) { 'passed' } else { 'failed' }
 $report['scope'] = if ($SandboxAuto -or $Interactive) { 'interactive-vanilla-sandbox' } else { 'controlled-vanilla-card-chain' }
 if ($SandboxReplay) { $report['scope'] = 'recorded-vanilla-battle' }

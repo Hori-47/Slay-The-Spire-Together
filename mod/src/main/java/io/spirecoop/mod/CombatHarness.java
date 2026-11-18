@@ -15,6 +15,8 @@ final class CombatHarness {
     private final List<String> checks = new ArrayList<String>();
     private final List<String> hashes = new ArrayList<String>();
     private final String runId = System.getProperty("spirecoop.runId", "");
+    private final CombatScenario scenario = new CombatScenario();
+    private final boolean generated = scenario.generated();
     private Path root;
     private VanillaCombatAdapter adapter;
     private ActionPump pump;
@@ -23,8 +25,8 @@ final class CombatHarness {
     private int frames, round;
     private long checked;
     private int choiceFrames;
-    private Object ambientPlayer, ambientManager, ambientNode;
-    private int ambientEnergy;
+    private Object ambientPlayer, ambientManager, ambientNode, ambientDeathScreen;
+    private int ambientEnergy, ambientPoisonKills;
     private FramePeer peer;
     private boolean ready, waitSent, networkFinished;
     private long committed, proposed;
@@ -43,7 +45,9 @@ final class CombatHarness {
             if (peer != null) { receiveNetwork(); propose(); }
             pump.tick();
             require(AbstractDungeon.player == ambientPlayer && AbstractDungeon.actionManager == ambientManager
-                    && AbstractDungeon.currMapNode == ambientNode && EnergyPanel.totalCount == ambientEnergy,
+                    && AbstractDungeon.currMapNode == ambientNode && EnergyPanel.totalCount == ambientEnergy
+                    && com.megacrit.cardcrawl.characters.AbstractPlayer.poisonKillCount == ambientPoisonKills
+                    && AbstractDungeon.deathScreen == ambientDeathScreen,
                     "Ambient globals restored after each tick");
             ActionPump.PendingChoice choice = pump.getPendingChoice();
             if (choice != null) {
@@ -52,17 +56,19 @@ final class CombatHarness {
                             new PlayerChoice(session(), choice.getOwnerId(), 5, 1, new byte[0])));
                     waitSent = true;
                 }
-                require(choice.getActionSequence() == 5 && "B".equals(choice.getOwnerId()), "Correct choice owner");
+                require(scenario.choice() && choice.getActionSequence() == 5 && scenario.choiceOwner().equals(choice.getOwnerId()), "Correct choice owner");
                 require(pump.getCompletedSequence() == 4, "Choice pauses completion");
                 if (++choiceFrames == 4 && replayFile.isEmpty()) {
-                    PlayerChoice selection = new PlayerChoice(session(), "B", 5, 1,
-                            VanillaCombatAdapter.cardPayload("B/spare-1"));
+                    PlayerChoice selection = new PlayerChoice(session(), scenario.choiceOwner(), 5, 1,
+                            VanillaCombatAdapter.cardPayload(scenario.choiceCard()));
                     if (peer == null) { pump.submitChoice(selection); }
-                    else if ("B".equals(networkPlayer)) { peer.send(WireMessage.choice(WireMessage.CHOICE, selection)); }
+                    else if (scenario.choiceOwner().equals(networkPlayer)) { peer.send(WireMessage.choice(WireMessage.CHOICE, selection)); }
                 }
             }
             for (ActionPump.Completion completion : pump.completionsAfter(checked)) {
                 long seq = completion.getSequence();
+                if (peer != null) { StateTraceRecorder.record(adapter,seq,completion.getStateHash()); }
+                if (scenario.players()>2) { checkParty(seq); } else if (scenario.death()) { checkDeath(seq); } else if (scenario.targets()) { checkTargets(seq); } else if (scenario.poison()) { checkPoison(seq); } else if (generated) { checkGenerated(seq); } else {
                 int[] hp = {92,83,83,83,83,83,83,83,83};
                 int[] ae = {1,1,0,0,0,0,3,3,3};
                 int[] be = {3,2,2,1,0,0,3,3,3};
@@ -85,6 +91,7 @@ final class CombatHarness {
                             && adapter.lastEnemyBlockLoss() == (seq == 7 ? 3 : 0), "Enemy acts against chosen owner");
                     require(adapter.weak("A") == 0 && adapter.weak("B") == (seq == 9 ? 1 : 0), "Enemy debuff owner");
                 }
+                }
                 if (round == 0) { hashes.add(completion.getStateHash()); }
                 else { require(hashes.get((int)seq-1).equals(completion.getStateHash()), "Fresh replay hash at " + seq); }
                 if (!replayFile.isEmpty()) { require(recordedHashes.get((int)seq-1).equals(completion.getStateHash()), "Recorded TCP replay diverged at " + seq); }
@@ -94,7 +101,7 @@ final class CombatHarness {
             }
             if (checked == 9) {
                 if (peer != null && !networkFinished) { return; }
-                checks.add("round " + round + ": delayed hand selection and owner discard passed");
+                checks.add("round " + round + ": " + scenario.name + " assertions and replay passed");
                 if (peer != null) { checks.add("TCP: all nine completion hashes confirmed by both processes"); finish(null); return; }
                 if (++round == 2) { finish(null); }
                 else { pump = null; checked = 0; choiceFrames = 0; }
@@ -109,7 +116,9 @@ final class CombatHarness {
         ambientPlayer = AbstractDungeon.player;
         ambientManager = AbstractDungeon.actionManager;
         ambientNode = AbstractDungeon.currMapNode;
+        ambientDeathScreen = AbstractDungeon.deathScreen;
         ambientEnergy = EnergyPanel.totalCount;
+        ambientPoisonKills = com.megacrit.cardcrawl.characters.AbstractPlayer.poisonKillCount;
     }
 
     private void begin() {
@@ -117,24 +126,20 @@ final class CombatHarness {
         pump = new ActionPump(session(), adapter);
         if (!replayFile.isEmpty()) { loadReplay(); return; }
         if (!networkPlayer.isEmpty()) {
-            if (!"A".equals(networkPlayer) && !"B".equals(networkPlayer)) { throw new IllegalArgumentException("Unknown network player"); }
+            if (!adapter.hasPlayer(networkPlayer)) { throw new IllegalArgumentException("Unknown network player"); }
             peer = new FramePeer(Integer.parseInt(System.getProperty("spirecoop.networkPort")), session(), networkPlayer,
                     System.getProperty("spirecoop.networkToken"), System.getProperty("spirecoop.runtimeHash"));
             return;
         }
-        String[] owners = {"A", "B", "A", "B", "B", "A", "B", "A", "B"};
-        String[] cards = {"A/bash", "B/strike", "A/defend", "B/defend", "B/survivor", "", "", "", ""};
-        long[] sequences = {1,1,2,2,3,3,4,4,5};
-        for (int i = 0; i < cards.length; i++) {
-            pump.submit(new OrderedCommand(i+1, new Command(session(), owners[i], sequences[i],
-                    i < 5 ? "PLAY_CARD" : "END_TURN", VanillaCombatAdapter.cardPayload(cards[i]))));
+        for (int i = 0; i < 9; i++) {
+            pump.submit(new OrderedCommand(i+1, scenario.command(i, session())));
         }
     }
 
     private void loadReplay() {
         recordedHashes.clear();
         try (java.io.InputStream input = Files.newInputStream(Paths.get(replayFile))) {
-            for (int i = 0; i < 19; i++) {
+            for (int i = 0; i < scenario.recordingFrames(); i++) {
                 WireMessage message = BinaryCodec.read(input);
                 if (message.getKind() == WireMessage.ORDERED) { pump.submit(message.getOrdered()); }
                 else if (message.getKind() == WireMessage.CONFIRMED_CHOICE) { pump.submitChoice(message.getChoice()); }
@@ -173,15 +178,116 @@ final class CombatHarness {
 
     private void propose() {
         if (!ready || committed >= 9 || proposed > committed) { return; }
-        String[] owners = {"A", "B", "A", "B", "B", "A", "B", "A", "B"};
-        String[] cards = {"A/bash", "B/strike", "A/defend", "B/defend", "B/survivor", "", "", "", ""};
-        long[] sequences = {1,1,2,2,3,3,4,4,5};
-        int index = (int) committed;
-        if (owners[index].equals(networkPlayer)) {
-            peer.send(WireMessage.command(new Command(session(), networkPlayer, sequences[index], index < 5 ? "PLAY_CARD" : "END_TURN",
-                    VanillaCombatAdapter.cardPayload(cards[index]))));
-            proposed = committed + 1;
+        Command command = scenario.command((int)committed, session());
+        if (command.getPlayerId().equals(networkPlayer)) {
+            peer.send(WireMessage.command(command)); proposed = committed + 1;
         }
+    }
+
+    private void checkGenerated(long sequence) {
+        int n = (int)sequence;
+        int[] hp = scenario.overflow() ? new int[]{100,100,92,92,88,84,84,84,84} : new int[]{100,100,92,92,88,84,80,80,80};
+        int[] ae = scenario.overflow() ? new int[]{2,2,1,1,1,1,0,0,3} : new int[]{2,2,1,1,1,1,1,0,0};
+        int[] be = scenario.overflow() ? new int[]{3,2,2,1,1,1,1,1,3} : new int[]{3,2,2,1,1,1,1,1,0};
+        require(adapter.enemyHealth() == hp[n-1], "Strength and Shiv damage at " + n);
+        require(adapter.energy("A") == ae[n-1] && adapter.energy("B") == be[n-1], "Independent energy at " + n);
+        require(adapter.powerAmount("A","Strength") == 2 && adapter.powerAmount("B","Strength") == 0,
+                "Strength belongs to A only");
+        require(adapter.powerAmount("A","Dexterity") == 0 && adapter.powerAmount("B","Dexterity") == (n>=2 ? 2 : 0),
+                "Dexterity belongs to B only");
+        require(adapter.block("A") == (scenario.overflow() ? (n==7 || n==8 ? 5 : 0) : (n>=8 ? 5 : 0))
+                && adapter.block("B") == (!scenario.overflow() && n>=9 ? 7 : 0), "Dexterity affects owner block only");
+        require(adapter.generatedCount("A") == 0 && adapter.generatedCount("B") == (n>=4 ? 3 : 0), "Generated owner IDs");
+        require(adapter.exhaustCount("A") == 0 && adapter.exhaustCount("B") == (n>=5 ? Math.min(scenario.overflow() ? 2 : 3,n-4) : 0), "Shivs exhaust exactly once");
+        if (n==4) {
+            for (int i=1;i<=(scenario.overflow() ? 2 : 3);i++) {
+                require(adapter.handIds("B").contains("B/generated/4/"+i), "Stable generated ID");
+            }
+            if (scenario.overflow()) {
+                require(adapter.handCount("B")==10 && adapter.discarded("B","B/generated/4/3"), "Full hand sends third Shiv to discard");
+            }
+        }
+        if (scenario.overflow() && n==9) {
+            require(adapter.round()==2 && adapter.handCount("A")==2 && adapter.handCount("B")==2, "Generated cards survive original shuffle and draw");
+            require(adapter.health("A")==80 && adapter.health("B")==70, "Enemy damage uses A block");
+        }
+    }
+
+    private void checkPoison(long sequence) {
+        int n=(int)sequence;
+        boolean kill="poison-kill".equals(scenario.name);
+        int[] hp=kill ? new int[]{5,5,5,5,0,0,0,0,0} : new int[]{92,92,92,92,87,87,83,83,80};
+        require(adapter.enemyHealth()==hp[n-1], "Poison deals unamplified HP loss before enemy action at " + n);
+        int poison=n<2 ? 0 : n<5 ? 5 : kill || n<7 ? 4 : n<9 ? 3 : 2;
+        require(adapter.poisonAmount()==poison, "Poison ticks exactly once per shared enemy turn");
+        require(adapter.powerAmount("A","Poison")==0 && adapter.powerAmount("B","Poison")==0, "Poison affects enemy only");
+        require(adapter.poisonKills()==(kill && n>=5 ? 1 : 0), "Poison kill counter is isolated and stable");
+        require(adapter.won()==(kill && n>=5), "Poison victory boundary");
+        require(adapter.round()==(kill || n<5 ? 1 : n<7 ? 2 : n<9 ? 3 : 4), "Correct shared round");
+        if (kill && n>=5) {
+            require(adapter.health("A")==80 && adapter.health("B")==70 && adapter.block("A")==5,
+                    "Enemy killed by poison never takes its queued attack");
+            require(adapter.energy("A")==0 && adapter.energy("B")==2, "Late commands after poison victory are cancelled");
+        }
+    }
+
+    private void checkTargets(long sequence) {
+        int n=(int)sequence;
+        require(adapter.enemyHealth("enemy/0")== (n<3 ? 2 : 0), "Left enemy receives only selected attacks");
+        require(adapter.enemyHealth("enemy/1")== (n<2 ? 100 : n<5 ? 94 : 88), "Right enemy receives only selected attacks");
+        require(!adapter.won(), "One defeated monster does not end a two-enemy battle");
+        require(adapter.lastOutcome().equals(n==4 ? "CANCELLED_TARGET_GONE" : "APPLIED"), "Stale target cancellation outcome");
+        require(adapter.energy("A")== (n<5 ? 1 : n<8 ? 0 : 3), "Cancelled attack retains energy");
+        if (n==4) { require(adapter.handIds("A").contains("A/strike"), "Cancelled attack retains card"); }
+        if (n>=8) {
+            require(adapter.round()==2 && adapter.health("A")==80 && adapter.health("B")==70,
+                    "Defeated enemy skips turn; survivor attacks protected B");
+            require(adapter.lastEnemyTarget().equals("B") && adapter.lastEnemyBlockLoss()==3, "Survivor targets stable owner");
+        }
+    }
+
+    private void checkDeath(long sequence) {
+        int n=(int)sequence;
+        boolean loss="defeat".equals(scenario.name), rescue="fallen".equals(scenario.name);
+        require(adapter.health("A")== (n<2 ? 2 : rescue && n>=4 ? 1 : 0), "Fallen player health and one-HP rescue");
+        require(adapter.alive("A")== (n<2 || rescue && n>=4), "Original death flag and rescue");
+        require(adapter.defeated()==(loss && n>=2), "Only all-player death ends in defeat");
+        require(adapter.won()==(rescue && n>=4), "Survivor can finish battle");
+        require(adapter.revivedCount()==(rescue && n>=4 ? 1 : 0), "Revive exactly once before victory");
+        if (loss) {
+            require(adapter.health("B")== (n<2 ? 2 : 0), "Second enemy defeats remaining teammate");
+            if (n>=3) { require(adapter.lastOutcome().equals("CANCELLED_BATTLE_FINISHED"), "Defeat cancels late intents"); }
+        } else if (rescue) {
+            require(adapter.health("B")==70 && adapter.enemyHealth()==(n<4 ? 6 : 0), "Survivor state isolated from teammate death");
+            if (n==3) { require(adapter.lastOutcome().equals("CANCELLED_PLAYER_DEAD"), "Fallen player cannot act"); }
+            if (n==2) { require(adapter.handCount("A")==0, "Fallen player skips draw"); }
+        } else {
+            require(adapter.health("B")== (n<6 ? 70 : 67), "Enemy retargets living teammate");
+            require(adapter.round()==(n<2 ? 1 : (n/2)+1), "Survivor alone advances shared rounds");
+            if (n>=4) { require(adapter.lastEnemyTarget().equals("B"), "Never target fallen teammate"); }
+            if (n>=3 && n%2==1) { require(adapter.lastOutcome().equals("CANCELLED_PLAYER_DEAD"), "Dead input is cancelled"); }
+        }
+    }
+
+    private void checkParty(long sequence) {
+        int n=(int)sequence, count=scenario.players(), boundary=scenario.choice() ? 9 : count*2;
+        require(adapter.playerCount()==count, "Independent player roster");
+        for (int i=0;i<count;i++) {
+            String owner=String.valueOf((char)('A'+i));
+            int expectedEnergy=n<i+1 ? 3 : n<boundary ? (scenario.choice() && i==3 && n>=5 ? 1 : 2)
+                    : !scenario.choice() && (count==3 && n>=7+i || count==4 && n==9 && i==3) ? 2 : 3;
+            require(adapter.energy(owner)==expectedEnergy, "Independent energy for " + owner);
+            require(adapter.block(owner)==(n>=i+1 && n<boundary ? (scenario.choice() && i==3 && n>=5 ? 13 : 5) : 0), "Independent block for " + owner);
+            require(adapter.health(owner)==(i%2==0 ? 80 : 70), "Shared enemy did not bypass owner block");
+        }
+        require(adapter.round()==(n<boundary ? 1 : 2), "Round waits for every participant");
+        int hits=scenario.choice() ? 0 : count==3 ? Math.max(0,n-6) : n==9 ? 1 : 0;
+        if (scenario.choice() && n==5) {
+            require(adapter.discarded("D","D/strike") && adapter.handCount("D")==1, "Fourth player owns the discard selection");
+            require(!replayFile.isEmpty() || choiceFrames >= (peer==null || scenario.choiceOwner().equals(networkPlayer) ? 4 : 1),
+                    "All four replicas observe D selection waiting point");
+        }
+        require(adapter.enemyHealth()==100-hits*6, "All participants share one enemy state");
     }
 
     private static void require(boolean condition, String message) {
@@ -197,6 +303,8 @@ final class CombatHarness {
         result.put("runtimeSha256", System.getProperty("spirecoop.runtimeHash"));
         result.put("status", failure == null ? "passed" : "failed");
         result.put("scope", VanillaCombatAdapter.SCOPE);
+        result.put("fixture", scenario.name);
+        result.put("playerCount", adapter==null ? 0 : adapter.playerCount());
         result.put("checks", checks);
         result.put("gameFrames", frames);
         result.put("completedHashes", hashes);

@@ -8,23 +8,26 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** Standalone two-peer integration coordinator. Fixed two-player fixture, not a public lobby. */
+/** Standalone two-peer integration coordinator. Fixed 2-4 player fixture, not a public lobby. */
 public final class CombatRelay {
     private static final ThreadLocal<OutputStream> JOURNAL = new ThreadLocal<OutputStream>();
     public static void main(String[] args) throws Exception {
-        if (args.length < 4 || args.length > 5) { throw new IllegalArgumentException("portFile session token contentHash [sandbox]"); }
-        final boolean sandbox = args.length == 5 && "sandbox".equals(args[4]);
+        if (args.length < 4 || args.length > 6) { throw new IllegalArgumentException("portFile session token contentHash [fixed|sandbox] [A,B,...]"); }
+        final boolean sandbox = args.length >= 5 && "sandbox".equals(args[4]);
+        final List<String> roster = args.length == 6 ? Arrays.asList(args[5].split(",", -1)) : Arrays.asList("A","B");
+        if (roster.size()<2 || roster.size()>4 || (args.length>=5 && !("fixed".equals(args[4]) || sandbox))) { throw new IllegalArgumentException("Invalid relay configuration"); }
+        for (int i=0;i<roster.size();i++) { if (!roster.get(i).equals(String.valueOf((char)('A'+i)))) { throw new IllegalArgumentException("Invalid roster order"); } }
         final String session = args[1];
         final BlockingQueue<Event> events = new ArrayBlockingQueue<Event>(256);
         Map<String, Socket> peers = new LinkedHashMap<String, Socket>();
         Path journal = Paths.get(args[0]).resolveSibling("replay.frames");
         try (OutputStream record = Files.newOutputStream(journal, StandardOpenOption.CREATE_NEW);
-                ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName(System.getProperty("spirecoop.bindAddress", "127.0.0.1")))) {
+                ServerSocket server = new ServerSocket(0, roster.size(), InetAddress.getByName(System.getProperty("spirecoop.bindAddress", "127.0.0.1")))) {
             JOURNAL.set(record);
             server.setSoTimeout(sandbox ? 900000 : 90000);
             Path portFile = Paths.get(args[0]);
             Files.write(portFile, Integer.toString(server.getLocalPort()).getBytes(StandardCharsets.UTF_8));
-            while (peers.size() < 2) {
+            while (peers.size() < roster.size()) {
                 final Socket socket = server.accept();
                 socket.setSoTimeout(10000); socket.setTcpNoDelay(true);
                 WireMessage hello;
@@ -32,7 +35,7 @@ public final class CombatRelay {
                 catch (IOException error) { socket.close(); throw error; }
                 final String id = hello.getPlayerId();
                 if (hello.getKind() != WireMessage.HELLO || !session.equals(hello.getSessionId())
-                        || !args[2].equals(hello.getToken()) || !("A".equals(id) || "B".equals(id))
+                        || !args[2].equals(hello.getToken()) || !roster.contains(id)
                         || peers.containsKey(id) || hello.getHandshake().getProtocolVersion() != 1
                         || !"combat-fixture-v1".equals(hello.getHandshake().getModVersion())
                         || !args[3].equals(hello.getHandshake().getContentHash())) {
@@ -54,7 +57,7 @@ public final class CombatRelay {
             for (Map.Entry<String,Socket> peer : peers.entrySet()) {
                 SocketFrames.write(peer.getValue(), WireMessage.ready(session, peer.getKey()));
             }
-            HostSequencer order = new HostSequencer(session, Arrays.asList("A", "B"));
+            HostSequencer order = new HostSequencer(session, roster);
             OrderedCommand active = null;
             ArrayDeque<OrderedCommand> pending = new ArrayDeque<OrderedCommand>();
             Set<String> finished = new HashSet<String>();
@@ -63,7 +66,7 @@ public final class CombatRelay {
             PlayerChoice selected = null;
             boolean confirmed = false;
             long committed = 0;
-            while (sandbox ? finished.size() < 2 || active != null || !pending.isEmpty() : committed < 9) {
+            while (sandbox ? finished.size() < roster.size() || active != null || !pending.isEmpty() : committed < 9) {
                 Event event = events.poll(sandbox ? 900 : 90, TimeUnit.SECONDS);
                 if (event == null || event.error != null) { throw new IOException("Peer lost or timed out", event == null ? null : event.error); }
                 WireMessage message = event.message;
@@ -94,8 +97,8 @@ public final class CombatRelay {
                         if (active == null || !session.equals(message.getSessionId()) || !event.player.equals(message.getPlayerId())
                                 || message.getSequence() != active.getGlobalSequence() || hashes.put(event.player, message.getHash()) != null
                                 || (!waits.isEmpty() && !confirmed)) { throw new IOException("Invalid completion boundary"); }
-                        if (hashes.size() == 2) {
-                            if (!hashes.get("A").equals(hashes.get("B"))) { throw new IOException("DESYNC at " + message.getSequence()); }
+                        if (hashes.size() == roster.size()) {
+                            if (new HashSet<String>(hashes.values()).size()!=1) { throw new IOException("DESYNC at " + message.getSequence()); }
                             committed = message.getSequence();
                             broadcast(peers, WireMessage.checksum(session, "relay", committed, message.getHash()));
                             System.out.println("COMMITTED " + committed + " " + message.getHash());
@@ -104,14 +107,14 @@ public final class CombatRelay {
                         break;
                     default: throw new IOException("Unexpected client frame");
                 }
-                if (!confirmed && selected != null && waits.size() == 2) {
-                    if (!waits.get("A").equals(waits.get("B"))) { throw new IOException("Choice wait disagreement"); }
+                if (!confirmed && selected != null && waits.size() == roster.size()) {
+                    if (new HashSet<PlayerChoice>(waits.values()).size()!=1) { throw new IOException("Choice wait disagreement"); }
                     broadcast(peers, WireMessage.choice(WireMessage.CONFIRMED_CHOICE, selected)); confirmed = true;
                 }
                 if (active == null && !pending.isEmpty()) { active = pending.removeFirst(); broadcast(peers, WireMessage.ordered(active)); }
             }
             // Let both game threads consume the final confirmation before normal EOF.
-            for (int i = finished.size(); i < 2; i++) {
+            for (int i = finished.size(); i < roster.size(); i++) {
                 Event end = events.poll(15, TimeUnit.SECONDS);
                 if (end == null || end.error != null || end.message.getKind() != WireMessage.READY
                         || !session.equals(end.message.getSessionId()) || !end.player.equals(end.message.getPlayerId())
@@ -120,7 +123,7 @@ public final class CombatRelay {
                 }
             }
             broadcast(peers, WireMessage.ready(session, "done"));
-            System.out.println("PASS two independent game peers");
+            System.out.println("PASS " + roster.size() + " independent game peers");
         } catch (Exception error) {
             for (Socket peer : peers.values()) { try { SocketFrames.write(peer, WireMessage.error("SESSION_FAILED")); } catch (IOException ignored) { } }
             throw error;

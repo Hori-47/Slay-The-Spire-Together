@@ -16,6 +16,7 @@ public final class CoreSelfTest {
 
     public static void main(String[] args) {
         immutableCommandsAndCanonicalBytes();
+        cardIntentBoundaries();
         sequencingAndRetries();
         concurrentHostSubmission();
         replayAndDivergence();
@@ -26,6 +27,26 @@ public final class CoreSelfTest {
         asyncPumpEarlyChoices();
         asyncPumpFailures();
         System.out.println("CoreSelfTest passed: " + checks + " checks");
+    }
+
+    private static void cardIntentBoundaries() {
+        byte[] encoded = new CardPlayInput("B/generated/4/1", "enemy/1").encode();
+        CardPlayInput decoded = CardPlayInput.decode(encoded);
+        check(decoded.getCardId().equals("B/generated/4/1") && decoded.getTargetId().equals("enemy/1"), "Stable explicit target");
+        check(CardPlayInput.decode(new CardPlayInput("A/defend", "").encode()).getTargetId().isEmpty(), "Untargeted card");
+        for (int length=0; length<encoded.length; length++) {
+            final byte[] partial=Arrays.copyOf(encoded,length);
+            rejects(IllegalArgumentException.class, () -> CardPlayInput.decode(partial));
+        }
+        byte[] trailing=Arrays.copyOf(encoded,encoded.length+1);
+        rejects(IllegalArgumentException.class, () -> CardPlayInput.decode(trailing));
+        byte[] version=encoded.clone(); version[3]=2;
+        rejects(IllegalArgumentException.class, () -> CardPlayInput.decode(version));
+        byte[] invalid=encoded.clone(); invalid[8]=(byte)0xff;
+        rejects(IllegalArgumentException.class, () -> CardPlayInput.decode(invalid));
+        rejects(IllegalArgumentException.class, () -> new CardPlayInput("", "enemy/0"));
+        rejects(IllegalArgumentException.class, () -> new CardPlayInput("A/strike", null));
+        rejects(IllegalArgumentException.class, () -> CardPlayInput.decode(new byte[269]));
     }
 
     private static void immutableCommandsAndCanonicalBytes() {
