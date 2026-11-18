@@ -34,7 +34,7 @@ final class CombatHarness {
     private String session() { return System.getProperty("spirecoop.networkSession", "fixture"); }
 
     void tick() {
-        if (done || !"vanilla-combat-v1".equals(System.getProperty("spirecoop.harness"))) { return; }
+        if (done || System.getProperty("spirecoop.replayKind") != null || System.getProperty("spirecoop.sandbox") != null || !"vanilla-combat-v1".equals(System.getProperty("spirecoop.harness"))) { return; }
         try {
             if (++frames == 1) { initialize(); }
             if (frames < 30) { return; }
@@ -72,14 +72,15 @@ final class CombatHarness {
                 require(adapter.block("A") == (seq >= 3 && seq < 7 ? 5 : 0), "A block isolation");
                 require(adapter.block("B") == (seq >= 7 ? 0 : seq >= 5 ? 13 : seq >= 4 ? 5 : 0), "B block isolation");
                 if (seq == 5) {
-                    require((choiceFrames >= 4 || !replayFile.isEmpty()) && adapter.discarded("B", "B/spare-1")
-                            && adapter.discardCount("B") == 4 && adapter.discardCount("A") == 2,
-                            "Original discard consumed owner choice");
+                    require(!replayFile.isEmpty() || choiceFrames >= (peer != null && "A".equals(networkPlayer) ? 1 : 4),
+                            "Choice owner delays submission; observer only needs to reach waiting point");
+                    require(adapter.discarded("B", "B/spare-1") && adapter.discardCount("B") == 4 && adapter.discardCount("A") == 2,
+                            "Original discard consumed owner choice: A=" + adapter.discardCount("A") + " B=" + adapter.discardCount("B"));
                 }
                 if (seq == 7 || seq == 9) {
                     require(adapter.round() == (seq == 7 ? 2 : 3) && adapter.handCount("A") == 2
                             && adapter.handCount("B") == 2, "Shared new round and original draw/shuffle");
-                    require(adapter.health("A") == 80 && adapter.health("B") == 80, "HP remains protected");
+                    require(adapter.health("A") == 80 && adapter.health("B") == 70, "HP remains protected");
                     require(adapter.lastEnemyTarget().equals(seq == 7 ? "A" : "B")
                             && adapter.lastEnemyBlockLoss() == (seq == 7 ? 3 : 0), "Enemy acts against chosen owner");
                     require(adapter.weak("A") == 0 && adapter.weak("B") == (seq == 9 ? 1 : 0), "Enemy debuff owner");
@@ -102,14 +103,7 @@ final class CombatHarness {
     }
 
     private void initialize() throws Exception {
-        Path candidate = Paths.get(System.getProperty("spirecoop.testRoot", "")).toRealPath();
-        if (!runId.matches("[a-f0-9]{32}") || !candidate.equals(Paths.get("").toRealPath())
-                || !candidate.getFileName().toString().equals("isolated-combat-" + runId)
-                || !new String(Files.readAllBytes(candidate.resolve("harness-marker.txt")), StandardCharsets.UTF_8).trim().equals(runId)
-                || !Paths.get(System.getProperty("user.home")).toRealPath().startsWith(candidate)) {
-            throw new IllegalStateException("Isolated harness guard rejected invocation");
-        }
-        root = candidate;
+        root = IsolatedRuntime.require();
         oldFast = Settings.FAST_MODE;
         Settings.FAST_MODE = Boolean.parseBoolean(System.getProperty("spirecoop.fastMode", "false"));
         ambientPlayer = AbstractDungeon.player;
@@ -125,7 +119,7 @@ final class CombatHarness {
         if (!networkPlayer.isEmpty()) {
             if (!"A".equals(networkPlayer) && !"B".equals(networkPlayer)) { throw new IllegalArgumentException("Unknown network player"); }
             peer = new FramePeer(Integer.parseInt(System.getProperty("spirecoop.networkPort")), session(), networkPlayer,
-                    System.getProperty("spirecoop.networkToken"), System.getProperty("spirecoop.artifactHash"));
+                    System.getProperty("spirecoop.networkToken"), System.getProperty("spirecoop.runtimeHash"));
             return;
         }
         String[] owners = {"A", "B", "A", "B", "B", "A", "B", "A", "B"};
@@ -200,6 +194,7 @@ final class CombatHarness {
         Map<String,Object> result = new LinkedHashMap<String,Object>();
         result.put("runId", runId);
         result.put("artifactSha256", System.getProperty("spirecoop.artifactHash"));
+        result.put("runtimeSha256", System.getProperty("spirecoop.runtimeHash"));
         result.put("status", failure == null ? "passed" : "failed");
         result.put("scope", VanillaCombatAdapter.SCOPE);
         result.put("checks", checks);

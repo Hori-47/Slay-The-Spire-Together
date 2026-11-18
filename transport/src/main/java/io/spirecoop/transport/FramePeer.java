@@ -5,7 +5,7 @@ import java.io.*;
 import java.net.*;
 import java.util.concurrent.*;
 
-/** Bounded asynchronous loopback peer. No game callbacks on either IO thread. */
+/** Bounded asynchronous TCP peer. No game callbacks on either IO thread. */
 public final class FramePeer implements AutoCloseable {
     private final BlockingQueue<WireMessage> incoming = new ArrayBlockingQueue<WireMessage>(256);
     private final BlockingQueue<WireMessage> outgoing = new ArrayBlockingQueue<WireMessage>(256);
@@ -16,14 +16,14 @@ public final class FramePeer implements AutoCloseable {
         Thread reader = new Thread(new Runnable() { public void run() {
             try {
                 Socket connected = new Socket(); socket = connected;
-                connected.connect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 10000);
-                connected.setSoTimeout(120000); connected.setTcpNoDelay(true);
-                BinaryCodec.write(connected.getOutputStream(), WireMessage.hello(session, player, token,
+                connected.connect(new InetSocketAddress(InetAddress.getByName(System.getProperty("spirecoop.remoteHost", "127.0.0.1")), port), 10000);
+                connected.setSoTimeout(System.getProperty("spirecoop.sandbox") == null ? 120000 : 900000); connected.setTcpNoDelay(true);
+                SocketFrames.write(connected, WireMessage.hello(session, player, token,
                         new Handshake(1, "combat-fixture-v1", hash)));
                 Thread writer = new Thread(new Runnable() { public void run() {
                     try { while (!closed) {
                         WireMessage next = outgoing.poll(1, TimeUnit.SECONDS);
-                        if (next != null) { BinaryCodec.write(socket.getOutputStream(), next); }
+                        if (next != null) { SocketFrames.write(socket, next); }
                     } } catch (Throwable error) { fail(error); }
                 } }, "spirecoop-frame-writer"); writer.setDaemon(true); writer.start();
                 while (!closed) {

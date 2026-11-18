@@ -1,12 +1,17 @@
 param(
     [string]$SettingsFile = '',
-    [ValidateRange(10, 180)][int]$TimeoutSeconds = 90,
+    [ValidateRange(10, 3600)][int]$TimeoutSeconds = 90,
     [switch]$FastMode,
     [int]$NetworkPort = 0,
     [ValidateSet('', 'A', 'B')][string]$NetworkPlayer = '',
     [string]$NetworkSession = '',
     [string]$NetworkToken = '',
-    [string]$ReplayFile = ''
+    [string]$ReplayFile = '',
+    [string]$NetworkContentHash = '',
+    [switch]$SandboxAuto,
+    [switch]$Interactive,
+    [switch]$SandboxReplay,
+    [string]$NetworkHost = '127.0.0.1'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,6 +56,8 @@ $stderr = Join-Path $runtime "game-$runId.stderr.log"
 $distReport = Join-Path $repo "dist/combat-test-$mode.json"
 if ($NetworkPlayer) { $distReport = Join-Path $repo "dist/combat-network-$NetworkPlayer.json" }
 if ($ReplayFile) { $distReport = Join-Path $repo 'dist/combat-replay.json' }
+if ($SandboxAuto -or $Interactive) { $distReport = Join-Path $repo "dist/sandbox-$NetworkPlayer.json" }
+if ($Interactive) { $distReport = Join-Path $repo "dist/manual-sandbox-$NetworkPlayer.json" }
 $process = $null
 $gameResult = $null
 $passed = $false
@@ -76,6 +83,10 @@ try {
         throw '复制后的模组哈希与本次测试制品不符；可能在复制期间发生了重新构建。'
     }
     Set-Content -LiteralPath (Join-Path $runtime 'harness-marker.txt') -Value $runId -NoNewline -Encoding utf8
+    . (Join-Path $PSScriptRoot 'runtime-fingerprint.ps1')
+    $runtimeHash = Get-SpireRuntimeFingerprint -GameJar (Join-Path $runtime 'desktop-1.0.jar') `
+        -BaseModJar (Join-Path $runtime 'mods/BaseMod.jar') -ModTheSpireJar (Join-Path $runtime 'ModTheSpire.jar') -ModJar $copiedArtifact
+    if ($NetworkContentHash -and $runtimeHash -cne $NetworkContentHash) { throw '复制后的运行依赖指纹不一致' }
 
     $java = Join-Path $runtime 'jre/bin/java.exe'
     $argsList = @(
@@ -88,12 +99,20 @@ try {
         ('-Dspirecoop.runId=' + $runId),
         ('-Dspirecoop.fastMode=' + $fastValue),
         ('-Dspirecoop.artifactHash=' + $artifactHash),
+        ('-Dspirecoop.runtimeHash=' + $runtimeHash),
         '-jar', 'ModTheSpire.jar', '--skip-launcher', '--skip-intro', '--mods', 'basemod,spirecoop'
     )
     if ($NetworkPlayer) {
+        $parsedAddress = $null
+        if (![Net.IPAddress]::TryParse($NetworkHost, [ref]$parsedAddress)) { throw '服务器地址必须为 IP 地址' }
         if ($NetworkPort -lt 1 -or $NetworkPort -gt 65535 -or $NetworkSession -notmatch '^[a-f0-9]{32}$' -or $NetworkToken -notmatch '^[a-f0-9]{32}$') { throw '非法网络测试参数' }
         $argsList = @("-Dspirecoop.networkPlayer=$NetworkPlayer", "-Dspirecoop.networkPort=$NetworkPort",
-            "-Dspirecoop.networkSession=$NetworkSession", "-Dspirecoop.networkToken=$NetworkToken") + $argsList
+            "-Dspirecoop.networkSession=$NetworkSession", "-Dspirecoop.networkToken=$NetworkToken", "-Dspirecoop.remoteHost=$NetworkHost") + $argsList
+    }
+    if ($SandboxAuto -or $Interactive) {
+        if (!$NetworkPlayer -or $ReplayFile) { throw '沙盒需要网络身份，不能同时回放' }
+        $sandboxMode = if ($Interactive) { 'manual' } else { 'auto' }
+        $argsList = @("-Dspirecoop.sandbox=$sandboxMode") + $argsList
     }
     $childEnvironment = @{
         USERPROFILE = (Join-Path $runtime 'user')
@@ -106,9 +125,11 @@ try {
         if ($NetworkPlayer -or $NetworkSession -notmatch '^[a-f0-9]{32}$') { throw '回放会话参数非法' }
         $resolvedReplay = (Resolve-Path -LiteralPath $ReplayFile).Path
         $argsList = @('-Dspirecoop.replayFile="' + $resolvedReplay + '"', "-Dspirecoop.networkSession=$NetworkSession") + $argsList
+        if ($SandboxReplay) { $argsList = @('-Dspirecoop.replayKind=sandbox') + $argsList }
     }
+    $windowStyle = if ($Interactive) { 'Normal' } else { 'Hidden' }
     $process = Start-Process -FilePath $java -ArgumentList $argsList -WorkingDirectory $runtime `
-        -Environment $childEnvironment -WindowStyle Hidden -PassThru `
+        -Environment $childEnvironment -WindowStyle $windowStyle -PassThru `
         -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     $processStarted = $true
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
@@ -125,7 +146,9 @@ try {
                     [StringComparison]::OrdinalIgnoreCase)) {
                 throw '测试结果 artifactSha256 与本次制品不符。'
             }
-            if ([string]$gameResult.scope -cne 'controlled-vanilla-card-chain') {
+            $expectedScope = if ($SandboxAuto -or $Interactive) { 'interactive-vanilla-sandbox' } else { 'controlled-vanilla-card-chain' }
+            if ($SandboxReplay) { $expectedScope = 'recorded-vanilla-battle' }
+            if ([string]$gameResult.scope -cne $expectedScope) {
                 throw '测试结果 scope 不是预期的真实原版卡牌链测试。'
             }
             if ([string]$gameResult.status -cne 'passed') {
@@ -136,6 +159,11 @@ try {
                 throw '测试报告没有实际检查项目或游戏更新帧，拒绝视为通过。'
             }
             $passed = $true
+            if ($SandboxAuto -or $Interactive) {
+                foreach ($stage in @('initial', 'final')) {
+                    Copy-Item -LiteralPath (Join-Path $runtime "arena-$stage.png") -Destination (Join-Path $repo "dist/sandbox-$NetworkPlayer-$stage.png") -Force
+                }
+            }
             break
         }
         $process.Refresh()
@@ -181,7 +209,8 @@ if (!$report.Contains('gameFrames')) { $report['gameFrames'] = 0 }
 $report['runId'] = $runId
 $report['artifactSha256'] = $artifactHash
 $report['status'] = if ($passed) { 'passed' } else { 'failed' }
-$report['scope'] = 'controlled-vanilla-card-chain'
+$report['scope'] = if ($SandboxAuto -or $Interactive) { 'interactive-vanilla-sandbox' } else { 'controlled-vanilla-card-chain' }
+if ($SandboxReplay) { $report['scope'] = 'recorded-vanilla-battle' }
 $report['launcher'] = [ordered]@{
     startedAtUtc = $startedAt.ToString('o')
     finishedAtUtc = [DateTime]::UtcNow.ToString('o')

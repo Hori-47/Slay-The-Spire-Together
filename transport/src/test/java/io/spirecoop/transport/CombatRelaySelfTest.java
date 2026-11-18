@@ -9,15 +9,16 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Negative socket tests for the asynchronous combat coordinator. */
 public final class CombatRelaySelfTest {
     public static void main(String[] args) throws Exception {
-        for (int scenario = 0; scenario < 4; scenario++) { reject(scenario); }
-        System.out.println("CombatRelaySelfTest: PASS (4 real TCP fail-stop scenarios)");
+        for (int scenario = 0; scenario < 6; scenario++) { reject(scenario); }
+        System.out.println("CombatRelaySelfTest: PASS (4 fail-stop, queued intents, finish while queued; real TCP)");
     }
     private static void reject(final int scenario) throws Exception {
         final Path portFile = Files.createTempDirectory("spirecoop-relay-test-").resolve("port");
         final String hash = Checksums.sha256(new byte[0]);
         final AtomicReference<Throwable> result = new AtomicReference<Throwable>();
         Thread server = new Thread(new Runnable() { public void run() {
-            try { CombatRelay.main(new String[]{portFile.toString(), "test", "token", hash}); }
+            try { CombatRelay.main(scenario == 5 ? new String[]{portFile.toString(), "test", "token", hash, "sandbox"}
+                    : new String[]{portFile.toString(), "test", "token", hash}); }
             catch (Throwable error) { result.set(error); }
         } }); server.setDaemon(true); server.start();
         long deadline = System.nanoTime() + 5000000000L;
@@ -33,6 +34,28 @@ public final class CombatRelaySelfTest {
             expect(a, WireMessage.READY); expect(b, WireMessage.READY);
             send(a, WireMessage.command(new Command("test", "A", 1, "PLAY_CARD", new byte[]{1})));
             expect(a, WireMessage.ORDERED); expect(b, WireMessage.ORDERED);
+            if (scenario >= 4) {
+                send(b, WireMessage.command(new Command("test", "B", 1, "PLAY_CARD", new byte[]{2})));
+                for (int sequence = 1; sequence <= (scenario == 5 ? 2 : 9); sequence++) {
+                    if (sequence > 1) {
+                        if (sequence > 2) { send(a, WireMessage.command(new Command("test", "A", sequence-1, "PLAY_CARD", new byte[]{3}))); }
+                        WireMessage left = BinaryCodec.read(a.getInputStream()), right = BinaryCodec.read(b.getInputStream());
+                        if (left.getKind() != WireMessage.ORDERED || !left.getOrdered().equals(right.getOrdered())
+                                || left.getOrdered().getGlobalSequence() != sequence) { throw new AssertionError("Queue ordering mismatch"); }
+                    }
+                    if (scenario == 5 && sequence == 2) {
+                        send(a, WireMessage.ready("test", "A")); send(b, WireMessage.ready("test", "B"));
+                    }
+                    send(a, WireMessage.checksum("test", "A", sequence, hash));
+                    send(b, WireMessage.checksum("test", "B", sequence, hash));
+                    expect(a, WireMessage.CHECKSUM); expect(b, WireMessage.CHECKSUM);
+                }
+                if (scenario != 5) { send(a, WireMessage.ready("test", "A")); send(b, WireMessage.ready("test", "B")); }
+                expect(a, WireMessage.READY); expect(b, WireMessage.READY);
+                server.join(5000);
+                if (server.isAlive() || result.get() != null) { throw new AssertionError("Queued session did not finish", result.get()); }
+                return;
+            }
             if (scenario == 0) {
                 // B cannot answer A's choice, even with a correctly encoded A identity.
                 send(b, WireMessage.choice(WireMessage.CHOICE, new PlayerChoice("test", "A", 1, 1, new byte[]{1})));

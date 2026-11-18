@@ -13,7 +13,7 @@ import org.apache.logging.log4j.Logger;
 
 import java.util.List;
 
-/** Development diagnostics only. No networking, patches, or gameplay mutations. */
+/** Diagnostics by default; guarded isolated launches also support the controlled combat prototype. */
 @SpireInitializer
 public final class SpireCoopMod implements PostInitializeSubscriber,
         PostUpdateSubscriber, PostRenderSubscriber {
@@ -25,6 +25,8 @@ public final class SpireCoopMod implements PostInitializeSubscriber,
     private boolean renderingFailed;
     private List<String> loadedMods;
     private final CombatHarness harness = new CombatHarness();
+    private final SandboxArena sandbox = new SandboxArena();
+    private final RecordedBattleHarness recordedBattle = new RecordedBattleHarness();
 
     public static void initialize() {
         BaseMod.subscribe(new SpireCoopMod());
@@ -33,7 +35,7 @@ public final class SpireCoopMod implements PostInitializeSubscriber,
     @Override
     public void receivePostInitialize() {
         loadedMods = SnapshotCollector.loadedModIds();
-        LOG.info("Spire Coop development diagnostics loaded. MULTIPLAYER COMBAT IS NOT IMPLEMENTED.");
+        LOG.info("Spire Coop development diagnostics loaded. Full cooperative runs are not implemented; isolated combat prototype available.");
         LOG.info("F8: diagnostic panel; F9: read-only JSON snapshot. Output: " + writer.directory());
         LOG.info("Target scope: vanilla content only. This build does not enforce content restrictions.");
         LOG.info("Loaded mods: " + loadedMods);
@@ -50,6 +52,8 @@ public final class SpireCoopMod implements PostInitializeSubscriber,
     @Override
     public void receivePostUpdate() {
         harness.tick();
+        sandbox.tick();
+        recordedBattle.tick();
         if (Gdx.input == null) {
             return;
         }
@@ -69,6 +73,7 @@ public final class SpireCoopMod implements PostInitializeSubscriber,
 
     @Override
     public void receivePostRender(SpriteBatch batch) {
+        sandbox.render(batch);
         if (!panelVisible || renderingFailed) {
             return;
         }

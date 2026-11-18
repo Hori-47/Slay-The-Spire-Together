@@ -59,7 +59,7 @@ Compile-Java $mainSources $classes ''
 $testResults = @()
 if (!$SkipTests) {
     Compile-Java $tests $testClasses $classes
-    foreach ($test in @('io.spirecoop.core.CoreSelfTest','io.spirecoop.transport.LoopbackSelfTest','io.spirecoop.transport.CombatRelaySelfTest')) {
+    foreach ($test in @('io.spirecoop.core.CoreSelfTest','io.spirecoop.transport.LoopbackSelfTest','io.spirecoop.transport.CombatRelaySelfTest','io.spirecoop.transport.SocketFramesSelfTest')) {
         $testFile = Join-Path $testClasses ($test.Replace('.','/') + '.class')
         if (!(Test-Path -LiteralPath $testFile)) { throw "缺少必需测试：$test" }
         & $JavaExe '-cp' ($classes + ';' + $testClasses) $test
@@ -96,9 +96,10 @@ if (!$CoreOnly) {
     $stream = [IO.File]::Create($stagingJar)
     $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create)
     try {
-        Get-ChildItem -LiteralPath $classes -Recurse -File | ForEach-Object {
+        Get-ChildItem -LiteralPath $classes -Recurse -File | Sort-Object FullName | ForEach-Object {
             $relative = $_.FullName.Substring($classes.Length + 1).Replace('\','/')
             $entry = $zip.CreateEntry($relative, [IO.Compression.CompressionLevel]::Optimal)
+            $entry.LastWriteTime = [DateTimeOffset]::new(2020, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
             $target = $entry.Open()
             $source = [IO.File]::OpenRead($_.FullName)
             try { $source.CopyTo($target) } finally { $source.Dispose(); $target.Dispose() }
@@ -116,10 +117,12 @@ if (!$CoreOnly) {
         dependencies=$dependencyReport
         gameRuntimeTested=$false
         multiplayerCombatImplemented=$false
+        controlledCombatPrototypeImplemented=$true
+        fullCooperativeRunImplemented=$false
     }
     $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $dist 'build-report.json') -Encoding utf8
     Write-Host "已生成诊断开发版：$artifact"
-    Write-Host '此构建尚不能进行游戏内多人战斗。'
+    Write-Host '此构建仅支持隔离战斗原型，尚不能合作跑塔。'
 } else {
     Write-Host "同步核心构建完成：$classes"
 }
