@@ -3,11 +3,14 @@ package io.spirecoop.transport;
 import io.spirecoop.core.Command;
 import io.spirecoop.core.Handshake;
 import io.spirecoop.core.OrderedCommand;
+import io.spirecoop.core.PlayerChoice;
 import java.nio.charset.StandardCharsets;
 
 /** Diagnostic protocol messages. No Java object deserialization is used. */
 public final class WireMessage {
     public static final int HELLO = 1, READY = 2, COMMAND = 3, ORDERED = 4, CHECKSUM = 5, ERROR = 6;
+    public static final int CHOICE = 7, CONFIRMED_CHOICE = 8, CHOICE_WAIT = 9;
+    private PlayerChoice choice;
     private final int kind;
     private String sessionId, playerId, token, hash, error;
     private Handshake handshake;
@@ -16,6 +19,13 @@ public final class WireMessage {
     private long sequence;
 
     private WireMessage(int kind) { this.kind = kind; }
+    public static WireMessage choice(int kind, PlayerChoice choice) {
+        if (choice == null || (kind != CHOICE && kind != CONFIRMED_CHOICE && kind != CHOICE_WAIT)) {
+            throw new IllegalArgumentException("Invalid choice message");
+        }
+        WireMessage result = new WireMessage(kind); result.choice = choice; return result;
+    }
+    public PlayerChoice getChoice() { return choice; }
 
     public static WireMessage hello(String session, String player, String token, Handshake handshake) {
         WireMessage result = identity(HELLO, session, player);

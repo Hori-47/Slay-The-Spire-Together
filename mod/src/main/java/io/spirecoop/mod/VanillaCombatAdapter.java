@@ -1,6 +1,8 @@
 package io.spirecoop.mod;
 
 import com.megacrit.cardcrawl.actions.GameActionManager;
+import com.megacrit.cardcrawl.actions.common.DiscardAction;
+import com.megacrit.cardcrawl.actions.common.DrawCardAction;
 import com.megacrit.cardcrawl.cards.AbstractCard;
 import com.megacrit.cardcrawl.cards.CardGroup;
 import com.megacrit.cardcrawl.cards.CardQueueItem;
@@ -58,6 +60,11 @@ final class VanillaCombatAdapter implements AsyncActionAdapter {
     private boolean completed = true;
     private boolean choiceWaiting;
     private boolean choiceConsumed;
+    private String phase = "PLAY";
+    private int round = 1;
+    private String lastEnemyTarget = "none";
+    private int lastEnemyBlockLoss;
+    private int beforeEnemyBlock;
 
     VanillaCombatAdapter() {
         node.room = room;
@@ -67,6 +74,10 @@ final class VanillaCombatAdapter implements AsyncActionAdapter {
         put("isScreenUp", false);
         put("screen", AbstractDungeon.CurrentScreen.NONE);
         put("previousScreen", null);
+        // Fresh isolated profiles otherwise open a modal shuffle tutorial mid-action.
+        java.util.HashMap<String, Boolean> tips = new java.util.HashMap<String, Boolean>(com.megacrit.cardcrawl.helpers.TipTracker.tips);
+        tips.put("SHUFFLE_TIP", true);
+        globals.put(field(com.megacrit.cardcrawl.helpers.TipTracker.class, "tips"), tips);
         put("effectList", new ArrayList<Object>());
         put("effectsQueue", new ArrayList<Object>());
         put("topLevelEffects", new ArrayList<Object>());
@@ -92,6 +103,7 @@ final class VanillaCombatAdapter implements AsyncActionAdapter {
         add("B", "B/survivor", new Survivor());
         add("B", "B/spare-1", new Strike_Red());
         add("B", "B/spare-2", new Defend_Red());
+        try (ActorScope ignored = new ActorScope(actors.get("A"))) { enemy.createIntent(); }
     }
 
     private void createActor(String id) {
@@ -127,11 +139,28 @@ final class VanillaCombatAdapter implements AsyncActionAdapter {
 
     @Override public void start(OrderedCommand ordered) {
         if (!completed) { throw new IllegalStateException("Previous action is unfinished"); }
+        if ("END_TURN".equals(ordered.getCommand().getType())) {
+            Actor owner = actors.get(ordered.getCommand().getPlayerId());
+            if (owner == null || owner.ended || ordered.getCommand().getPayload().length != 0) {
+                throw new IllegalArgumentException("Invalid end turn");
+            }
+            try (ActorScope ignored = new ActorScope(owner)) {
+                if (!idle(owner)) { throw new IllegalStateException("Owner is busy"); }
+                room.applyEndOfTurnRelics();
+                room.applyEndOfTurnPreCardPowers();
+                owner.player.applyEndOfTurnTriggers();
+                owner.player.stance.onEndOfTurn();
+                owner.manager.addToBottom(new DiscardAction(owner.player, owner.player, owner.player.hand.size(), true, true));
+            }
+            owner.ended = true; active = owner; currentSequence = ordered.getGlobalSequence();
+            phase = "ENDING"; completed = false; choiceWaiting = false; choiceConsumed = false;
+            return;
+        }
         if (!"PLAY_CARD".equals(ordered.getCommand().getType())) {
             throw new IllegalArgumentException("Fixture supports PLAY_CARD only");
         }
         Actor owner = actors.get(ordered.getCommand().getPlayerId());
-        if (owner == null) { throw new IllegalArgumentException("Unknown player"); }
+        if (owner == null || owner.ended) { throw new IllegalArgumentException("Unknown player or turn ended"); }
         String id = decode(ordered.getCommand().getPayload());
         AbstractCard card = find(owner.player.hand, id);
         if (card == null || !(card instanceof Bash || card instanceof Strike_Red
@@ -151,6 +180,7 @@ final class VanillaCombatAdapter implements AsyncActionAdapter {
         choiceWaiting = false;
         choiceConsumed = false;
         completed = false;
+        phase = "PLAY";
     }
 
     @Override public Progress poll() {
@@ -161,11 +191,62 @@ final class VanillaCombatAdapter implements AsyncActionAdapter {
             active.manager.update();
             active.souls.update();
             if (AbstractDungeon.isScreenUp) { return pendingChoice(); }
-            if (idle(active)) {
-                completed = true;
-                return Progress.complete();
+            if (!idle(active)) { return Progress.running(); }
+        }
+        return advanceTurn();
+    }
+
+    /** Explicit team boundary; vanilla card, monster, power and draw actions still do their own work. */
+    private Progress advanceTurn() {
+        if ("ENDING".equals(phase) && actors.get("A").ended && actors.get("B").ended) {
+            active = actors.get(round % 2 == 1 ? "A" : "B");
+            lastEnemyTarget = active.id;
+            beforeEnemyBlock = active.player.currentBlock;
+            try (ActorScope ignored = new ActorScope(active)) { enemy.applyPowers(); enemy.takeTurn(); enemy.applyTurnPowers(); }
+            phase = "MONSTER"; return Progress.running();
+        }
+        if ("MONSTER".equals(phase)) {
+            lastEnemyBlockLoss = beforeEnemyBlock - active.player.currentBlock;
+            try (ActorScope ignored = new ActorScope(active)) { enemy.createIntent(); }
+            active = actors.get("A");
+            try (ActorScope ignored = new ActorScope(active)) {
+                enemy.applyEndOfTurnTriggers();
+                for (AbstractPower power : enemy.powers) { power.atEndOfRound(); }
+                for (AbstractPower power : active.player.powers) { power.atEndOfRound(); }
             }
-            return Progress.running();
+            phase = "ROUND_A"; return Progress.running();
+        }
+        if ("ROUND_A".equals(phase)) {
+            active = actors.get("B");
+            try (ActorScope ignored = new ActorScope(active)) {
+                for (AbstractPower power : active.player.powers) { power.atEndOfRound(); }
+            }
+            phase = "ROUND_B"; return Progress.running();
+        }
+        if ("ROUND_B".equals(phase)) { startTurn(actors.get("A")); phase = "START_A"; return Progress.running(); }
+        if ("START_A".equals(phase)) { startTurn(actors.get("B")); phase = "START_B"; return Progress.running(); }
+        if ("START_B".equals(phase)) { round++; for (Actor actor : actors.values()) { actor.ended = false; } }
+        phase = "PLAY"; completed = true; return Progress.complete();
+    }
+
+    private void startTurn(Actor actor) {
+        active = actor;
+        try (ActorScope ignored = new ActorScope(actor)) {
+            actor.player.cardsPlayedThisTurn = 0;
+            actor.manager.cardsPlayedThisTurn.clear();
+            GameActionManager.turn++;
+            GameActionManager.totalDiscardedThisTurn = 0;
+            GameActionManager.damageReceivedThisTurn = 0;
+            actor.player.applyStartOfTurnRelics();
+            actor.player.applyStartOfTurnPreDrawCards();
+            actor.player.applyStartOfTurnCards();
+            actor.player.applyStartOfTurnPowers();
+            actor.player.applyStartOfTurnOrbs();
+            actor.player.loseBlock();
+            actor.player.energy.recharge();
+            actor.manager.addToBottom(new DrawCardAction(actor.player, 2, false));
+            actor.player.applyStartOfTurnPostDrawRelics();
+            actor.player.applyStartOfTurnPostDrawPowers();
         }
     }
 
@@ -217,12 +298,14 @@ final class VanillaCombatAdapter implements AsyncActionAdapter {
         try {
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
             DataOutputStream out = new DataOutputStream(buffer);
-            out.writeUTF(SCOPE + "/v1");
+            out.writeUTF(SCOPE + "/v2");
             out.writeLong(currentSequence);
+            out.writeInt(round); out.writeUTF(phase); out.writeUTF(lastEnemyTarget); out.writeInt(lastEnemyBlockLoss);
             for (Actor actor : actors.values()) {
                 try (ActorScope ignored = new ActorScope(actor)) {
                     if (!idle(actor)) { throw new IllegalStateException("Snapshot contains active work"); }
                     out.writeUTF(actor.id);
+                    out.writeBoolean(actor.ended);
                     out.writeInt(actor.player.currentHealth);
                     out.writeInt(actor.player.maxHealth);
                     out.writeInt(actor.player.currentBlock);
@@ -234,6 +317,9 @@ final class VanillaCombatAdapter implements AsyncActionAdapter {
                     writePile(out, actor.player.discardPile);
                     writePile(out, actor.player.exhaustPile);
                     writePile(out, actor.player.limbo);
+                    out.writeInt(actor.drawHistory.size());
+                    for (AbstractCard card : actor.drawHistory) { out.writeUTF(identity(card)); }
+                    out.writeInt(actor.discardedNumber);
                     for (Field f : actor.statistics.keySet()) {
                         out.writeUTF(f.getName());
                         out.writeInt(f.getInt(null));
@@ -249,6 +335,8 @@ final class VanillaCombatAdapter implements AsyncActionAdapter {
             out.writeInt(enemy.currentHealth);
             out.writeInt(enemy.maxHealth);
             out.writeInt(enemy.currentBlock);
+            out.writeByte(enemy.nextMove); out.writeUTF(enemy.intent.name());
+            for (com.megacrit.cardcrawl.cards.DamageInfo damage : enemy.damage) { out.writeInt(damage.base); out.writeInt(damage.output); }
             writePowers(out, enemy.powers);
             for (Map.Entry<Field, Object> entry : globals.entrySet()) {
                 if (entry.getValue() instanceof Random) {
@@ -309,6 +397,12 @@ final class VanillaCombatAdapter implements AsyncActionAdapter {
     int discardCount(String id) { return actors.get(id).player.discardPile.size(); }
     boolean discarded(String owner, String card) { return find(actors.get(owner).player.discardPile, card) != null; }
     int vulnerable() { return enemy.hasPower("Vulnerable") ? enemy.getPower("Vulnerable").amount : 0; }
+    int round() { return round; }
+    int handCount(String id) { return actors.get(id).player.hand.size(); }
+    int health(String id) { return actors.get(id).player.currentHealth; }
+    int weak(String id) { AbstractPlayer p = actors.get(id).player; return p.hasPower("Weakened") ? p.getPower("Weakened").amount : 0; }
+    String lastEnemyTarget() { return lastEnemyTarget; }
+    int lastEnemyBlockLoss() { return lastEnemyBlockLoss; }
 
     private void put(String name, Object value) { globals.put(field(AbstractDungeon.class, name), value); }
 
@@ -333,6 +427,8 @@ final class VanillaCombatAdapter implements AsyncActionAdapter {
             context.put(field(AbstractDungeon.class, "isScreenUp"), owner.screenUp);
             context.put(field(AbstractDungeon.class, "screen"), owner.screen);
             context.putAll(owner.statistics);
+            context.put(field(DrawCardAction.class, "drawnCards"), owner.drawHistory);
+            context.put(field(DiscardAction.class, "numDiscarded"), owner.discardedNumber);
             oldEnergy = EnergyPanel.totalCount;
             oldSouls = room.souls;
             scope = new GlobalScope(context);
@@ -344,6 +440,7 @@ final class VanillaCombatAdapter implements AsyncActionAdapter {
                 actor.energy = EnergyPanel.totalCount;
                 actor.screenUp = AbstractDungeon.isScreenUp;
                 actor.screen = AbstractDungeon.screen;
+                actor.discardedNumber = DiscardAction.numDiscarded;
                 for (Field f : actor.statistics.keySet()) { actor.statistics.put(f, f.get(null)); }
             } catch (IllegalAccessException e) { throw new IllegalStateException(e); }
             finally { EnergyPanel.totalCount = oldEnergy; room.souls = oldSouls; scope.close(); }
@@ -360,6 +457,9 @@ final class VanillaCombatAdapter implements AsyncActionAdapter {
         OverlayMenu overlay;
         TopPanel topPanel;
         int energy = 3;
+        int discardedNumber;
+        boolean ended;
+        final ArrayList<AbstractCard> drawHistory = new ArrayList<AbstractCard>();
         boolean screenUp;
         AbstractDungeon.CurrentScreen screen = AbstractDungeon.CurrentScreen.NONE;
         Actor(String id, AbstractPlayer player) {

@@ -1,7 +1,12 @@
 param(
     [string]$SettingsFile = '',
     [ValidateRange(10, 180)][int]$TimeoutSeconds = 90,
-    [switch]$FastMode
+    [switch]$FastMode,
+    [int]$NetworkPort = 0,
+    [ValidateSet('', 'A', 'B')][string]$NetworkPlayer = '',
+    [string]$NetworkSession = '',
+    [string]$NetworkToken = '',
+    [string]$ReplayFile = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,6 +49,8 @@ $resultPath = Join-Path $runtime "result-$runId.json"
 $stdout = Join-Path $runtime "game-$runId.stdout.log"
 $stderr = Join-Path $runtime "game-$runId.stderr.log"
 $distReport = Join-Path $repo "dist/combat-test-$mode.json"
+if ($NetworkPlayer) { $distReport = Join-Path $repo "dist/combat-network-$NetworkPlayer.json" }
+if ($ReplayFile) { $distReport = Join-Path $repo 'dist/combat-replay.json' }
 $process = $null
 $gameResult = $null
 $passed = $false
@@ -83,12 +90,22 @@ try {
         ('-Dspirecoop.artifactHash=' + $artifactHash),
         '-jar', 'ModTheSpire.jar', '--skip-launcher', '--skip-intro', '--mods', 'basemod,spirecoop'
     )
+    if ($NetworkPlayer) {
+        if ($NetworkPort -lt 1 -or $NetworkPort -gt 65535 -or $NetworkSession -notmatch '^[a-f0-9]{32}$' -or $NetworkToken -notmatch '^[a-f0-9]{32}$') { throw '非法网络测试参数' }
+        $argsList = @("-Dspirecoop.networkPlayer=$NetworkPlayer", "-Dspirecoop.networkPort=$NetworkPort",
+            "-Dspirecoop.networkSession=$NetworkSession", "-Dspirecoop.networkToken=$NetworkToken") + $argsList
+    }
     $childEnvironment = @{
         USERPROFILE = (Join-Path $runtime 'user')
         LOCALAPPDATA = (Join-Path $runtime 'appdata/local')
         APPDATA = (Join-Path $runtime 'appdata/roaming')
         TEMP = (Join-Path $runtime 'temp')
         TMP = (Join-Path $runtime 'temp')
+    }
+    if ($ReplayFile) {
+        if ($NetworkPlayer -or $NetworkSession -notmatch '^[a-f0-9]{32}$') { throw '回放会话参数非法' }
+        $resolvedReplay = (Resolve-Path -LiteralPath $ReplayFile).Path
+        $argsList = @('-Dspirecoop.replayFile="' + $resolvedReplay + '"', "-Dspirecoop.networkSession=$NetworkSession") + $argsList
     }
     $process = Start-Process -FilePath $java -ArgumentList $argsList -WorkingDirectory $runtime `
         -Environment $childEnvironment -WindowStyle Hidden -PassThru `

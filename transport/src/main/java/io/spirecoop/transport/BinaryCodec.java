@@ -3,6 +3,7 @@ package io.spirecoop.transport;
 import io.spirecoop.core.Command;
 import io.spirecoop.core.Handshake;
 import io.spirecoop.core.OrderedCommand;
+import io.spirecoop.core.PlayerChoice;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -42,6 +43,11 @@ public final class BinaryCodec {
                 string(body, message.getHash());
                 break;
             case WireMessage.ERROR: string(body, message.getError()); break;
+            case WireMessage.CHOICE: case WireMessage.CONFIRMED_CHOICE: case WireMessage.CHOICE_WAIT:
+                PlayerChoice choice = message.getChoice();
+                string(body, choice.getSessionId()); string(body, choice.getPlayerId());
+                body.writeLong(choice.getActionSequence()); body.writeLong(choice.getChoiceId());
+                body.writeInt(choice.getPayload().length); body.write(choice.getPayload()); break;
             default: throw new IOException("Unknown message type");
         }
         body.flush();
@@ -83,6 +89,16 @@ public final class BinaryCodec {
                     break;
                 }
                 case WireMessage.ERROR: result = WireMessage.error(string(body)); break;
+                case WireMessage.CHOICE: case WireMessage.CONFIRMED_CHOICE: case WireMessage.CHOICE_WAIT: {
+                    String session = string(body), player = string(body);
+                    long action = body.readLong(), choice = body.readLong();
+                    int size = body.readInt();
+                    if (size < 0 || size > Command.MAX_PAYLOAD_BYTES || size > body.available()) {
+                        throw new IOException("Invalid choice payload length");
+                    }
+                    byte[] payload = new byte[size]; body.readFully(payload);
+                    result = WireMessage.choice(kind, new PlayerChoice(session, player, action, choice, payload)); break;
+                }
                 default: throw new IOException("Unknown message type");
             }
         } catch (IllegalArgumentException invalid) {

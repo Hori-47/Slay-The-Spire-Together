@@ -1,0 +1,127 @@
+package io.spirecoop.transport;
+
+import io.spirecoop.core.*;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** Standalone loopback integration coordinator. Fixed two-player fixture, not a public lobby. */
+public final class CombatRelay {
+    private static final ThreadLocal<OutputStream> JOURNAL = new ThreadLocal<OutputStream>();
+    public static void main(String[] args) throws Exception {
+        if (args.length != 4) { throw new IllegalArgumentException("portFile session token artifactHash"); }
+        final String session = args[1];
+        final BlockingQueue<Event> events = new ArrayBlockingQueue<Event>(256);
+        Map<String, Socket> peers = new LinkedHashMap<String, Socket>();
+        Path journal = Paths.get(args[0]).resolveSibling("replay.frames");
+        try (OutputStream record = Files.newOutputStream(journal, StandardOpenOption.CREATE_NEW);
+                ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
+            JOURNAL.set(record);
+            server.setSoTimeout(90000);
+            Path portFile = Paths.get(args[0]);
+            Files.write(portFile, Integer.toString(server.getLocalPort()).getBytes(StandardCharsets.UTF_8));
+            while (peers.size() < 2) {
+                final Socket socket = server.accept();
+                socket.setSoTimeout(90000); socket.setTcpNoDelay(true);
+                WireMessage hello = BinaryCodec.read(socket.getInputStream());
+                final String id = hello.getPlayerId();
+                if (hello.getKind() != WireMessage.HELLO || !session.equals(hello.getSessionId())
+                        || !args[2].equals(hello.getToken()) || !("A".equals(id) || "B".equals(id))
+                        || peers.containsKey(id) || hello.getHandshake().getProtocolVersion() != 1
+                        || !"combat-fixture-v1".equals(hello.getHandshake().getModVersion())
+                        || !args[3].equals(hello.getHandshake().getContentHash())) {
+                    socket.close(); throw new IOException("Handshake rejected");
+                }
+                peers.put(id, socket);
+                Thread reader = new Thread(new Runnable() { public void run() {
+                    try { while (true) {
+                        if (!events.offer(new Event(id, BinaryCodec.read(socket.getInputStream()), null))) {
+                            throw new IOException("Relay input queue full");
+                        }
+                    } } catch (Throwable error) {
+                        // Failure delivery cannot be dropped when the data queue is full.
+                        try { events.put(new Event(id, null, error)); } catch (InterruptedException ignored) { }
+                    }
+                } }, "relay-" + id); reader.setDaemon(true); reader.start();
+            }
+            for (Map.Entry<String,Socket> peer : peers.entrySet()) {
+                BinaryCodec.write(peer.getValue().getOutputStream(), WireMessage.ready(session, peer.getKey()));
+            }
+            HostSequencer order = new HostSequencer(session, Arrays.asList("A", "B"));
+            OrderedCommand active = null;
+            Map<String,String> hashes = new HashMap<String,String>();
+            Map<String,PlayerChoice> waits = new HashMap<String,PlayerChoice>();
+            PlayerChoice selected = null;
+            boolean confirmed = false;
+            long committed = 0;
+            while (committed < 9) {
+                Event event = events.poll(90, TimeUnit.SECONDS);
+                if (event == null || event.error != null) { throw new IOException("Peer lost or timed out", event == null ? null : event.error); }
+                WireMessage message = event.message;
+                switch (message.getKind()) {
+                    case WireMessage.COMMAND:
+                        if (active != null || !event.player.equals(message.getCommand().getPlayerId())) { throw new IOException("Unexpected command owner/boundary"); }
+                        active = order.accept(message.getCommand());
+                        broadcast(peers, WireMessage.ordered(active)); break;
+                    case WireMessage.CHOICE_WAIT:
+                        PlayerChoice wait = message.getChoice();
+                        requireChoice(wait, active, session);
+                        if (wait.getPayload().length != 0 || waits.put(event.player, wait) != null || confirmed) { throw new IOException("Invalid wait"); }
+                        break;
+                    case WireMessage.CHOICE:
+                        requireChoice(message.getChoice(), active, session);
+                        if (!event.player.equals(message.getChoice().getPlayerId()) || selected != null) { throw new IOException("Unauthorized/repeated choice"); }
+                        selected = message.getChoice(); break;
+                    case WireMessage.CHECKSUM:
+                        if (active == null || !session.equals(message.getSessionId()) || !event.player.equals(message.getPlayerId())
+                                || message.getSequence() != active.getGlobalSequence() || hashes.put(event.player, message.getHash()) != null
+                                || (!waits.isEmpty() && !confirmed)) { throw new IOException("Invalid completion boundary"); }
+                        if (hashes.size() == 2) {
+                            if (!hashes.get("A").equals(hashes.get("B"))) { throw new IOException("DESYNC at " + message.getSequence()); }
+                            committed = message.getSequence();
+                            broadcast(peers, WireMessage.checksum(session, "relay", committed, message.getHash()));
+                            System.out.println("COMMITTED " + committed + " " + message.getHash());
+                            active = null; hashes.clear(); waits.clear(); selected = null; confirmed = false;
+                        }
+                        break;
+                    default: throw new IOException("Unexpected client frame");
+                }
+                if (!confirmed && selected != null && waits.size() == 2) {
+                    if (!waits.get("A").equals(waits.get("B"))) { throw new IOException("Choice wait disagreement"); }
+                    broadcast(peers, WireMessage.choice(WireMessage.CONFIRMED_CHOICE, selected)); confirmed = true;
+                }
+            }
+            // Let both game threads consume the final confirmation before normal EOF.
+            Set<String> finished = new HashSet<String>();
+            for (int i = 0; i < 2; i++) {
+                Event end = events.poll(15, TimeUnit.SECONDS);
+                if (end == null || end.error != null || end.message.getKind() != WireMessage.READY
+                        || !session.equals(end.message.getSessionId()) || !end.player.equals(end.message.getPlayerId())
+                        || !finished.add(end.player)) {
+                    throw new IOException("Missing final acknowledgement");
+                }
+            }
+            broadcast(peers, WireMessage.ready(session, "done"));
+            System.out.println("PASS two independent game peers");
+        } catch (Exception error) {
+            for (Socket peer : peers.values()) { try { BinaryCodec.write(peer.getOutputStream(), WireMessage.error("SESSION_FAILED")); } catch (IOException ignored) { } }
+            throw error;
+        } finally { JOURNAL.remove(); for (Socket peer : peers.values()) { try { peer.close(); } catch (IOException ignored) { } } }
+    }
+    private static void requireChoice(PlayerChoice choice, OrderedCommand active, String session) throws IOException {
+        if (active == null || !session.equals(choice.getSessionId()) || choice.getActionSequence() != active.getGlobalSequence()
+                || !choice.getPlayerId().equals(active.getCommand().getPlayerId()) || choice.getChoiceId() != 1) { throw new IOException("Invalid choice identity"); }
+    }
+    private static void broadcast(Map<String,Socket> peers, WireMessage message) throws IOException {
+        if (message.getKind() == WireMessage.ORDERED || message.getKind() == WireMessage.CONFIRMED_CHOICE
+                || message.getKind() == WireMessage.CHECKSUM) { BinaryCodec.write(JOURNAL.get(), message); }
+        for (Socket peer : peers.values()) { BinaryCodec.write(peer.getOutputStream(), message); }
+    }
+    private static final class Event {
+        final String player; final WireMessage message; final Throwable error;
+        Event(String player, WireMessage message, Throwable error) { this.player=player; this.message=message; this.error=error; }
+    }
+}
