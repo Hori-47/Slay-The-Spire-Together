@@ -9,7 +9,11 @@ final class CombatScenario {
     private final String[] owners;
     private final String[] cards;
     CombatScenario() {
-        if ("basic".equals(name)) {
+        if (starter()) {
+            owners = new String[]{"A","A","B","A","B","A","B","A","B"};
+            if ("starter-victory".equals(name)) { owners[3]="B"; }
+            cards = new String[]{"","","","","","","","",""};
+        } else if ("basic".equals(name)) {
             owners = new String[]{"A","B","A","B","B","A","B","A","B"};
             cards = new String[]{"A/bash","B/strike","A/defend","B/defend","B/survivor","","","",""};
         } else if ("generated".equals(name)) {
@@ -41,6 +45,7 @@ final class CombatScenario {
         } else { throw new IllegalArgumentException("Unknown combat scenario"); }
     }
     boolean basic() { return "basic".equals(name); }
+    boolean starter() { return "starter".equals(name) || "starter-victory".equals(name); }
     int players() { return name.startsWith("party4") ? 4 : "party3".equals(name) ? 3 : 2; }
     boolean death() { return "fallen".equals(name) || "defeat".equals(name) || "retarget".equals(name); }
     boolean targets() { return "targets".equals(name); }
@@ -51,9 +56,16 @@ final class CombatScenario {
     String choiceOwner() { return "party4choice".equals(name) ? "D" : "B"; }
     String choiceCard() { return "party4choice".equals(name) ? "D/strike" : "B/spare-1"; }
     int recordingFrames() { return owners.length * 2 + (choice() ? 1 : 0); }
-    Command command(int index, String session) {
+    String owner(int index) { return owners[index]; }
+    Command command(int index, String session, VanillaCombatAdapter adapter) {
         long sequence = 0;
         for (int i=0; i<=index; i++) { if (owners[i].equals(owners[index])) { sequence++; } }
+        if (starter() && index==0) { return new Command(session,"A",sequence,"START_BATTLE",new byte[0]); }
+        if ("starter-victory".equals(name) && index==3) {
+            String card=adapter.automaticCard("B");
+            if(card==null){throw new IllegalStateException("Starter hand has no automatic card");}
+            return new Command(session,"B",sequence,"PLAY_CARD",adapter.playPayload("B",card));
+        }
         String card=cards[index], target="";
         if (targets() && index<5) { target=(index==1 || index==4) ? "enemy/1" : "enemy/0"; }
         else if (card.endsWith("/bash") || card.endsWith("/strike") || card.endsWith("/poison") || card.contains("/generated/")) { target="enemy/0"; }

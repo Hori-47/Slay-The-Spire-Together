@@ -3,6 +3,7 @@ package io.spirecoop.mod;
 import io.spirecoop.core.*;
 import io.spirecoop.transport.*;
 import com.google.gson.GsonBuilder;
+import com.megacrit.cardcrawl.core.Settings;
 import java.io.*;
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
@@ -19,6 +20,7 @@ final class RecordedBattleHarness {
     private int frames, round;
     private long checked;
     private boolean done;
+    private boolean oldFast;
     private boolean cancellationQueued;
     private long lastPlayerSequence;
     private String cancelledHash;
@@ -26,7 +28,10 @@ final class RecordedBattleHarness {
     void tick() {
         if (done || !"sandbox".equals(System.getProperty("spirecoop.replayKind"))) { return; }
         try {
-            if (++frames == 1) { root = IsolatedRuntime.require(); load(); }
+            if (++frames == 1) {
+                root = IsolatedRuntime.require(); oldFast=Settings.FAST_MODE;
+                Settings.FAST_MODE=Boolean.parseBoolean(System.getProperty("spirecoop.fastMode","false")); load();
+            }
             if (frames < 30) { return; }
             if (frames > 18000) { throw new IllegalStateException("Replay frame limit"); }
             if (pump == null) {
@@ -98,6 +103,7 @@ final class RecordedBattleHarness {
         result.put("runtimeSha256",System.getProperty("spirecoop.runtimeHash"));result.put("scope","recorded-vanilla-battle");
         result.put("status",error==null?"passed":"failed");result.put("checks",checks);result.put("gameFrames",frames);
         result.put("completedHashes",expected);result.put("networkedCombat",false);
+        result.put("fastMode",Settings.FAST_MODE); Settings.FAST_MODE=oldFast;
         if(error!=null){result.put("failure",error.toString());}
         try {
             Path temporary=root.resolve("replay-result.tmp");Files.write(temporary,new GsonBuilder().setPrettyPrinting().create().toJson(result).getBytes(StandardCharsets.UTF_8));

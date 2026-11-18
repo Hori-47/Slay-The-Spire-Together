@@ -1,6 +1,7 @@
-param([string]$SettingsFile = '', [switch]$SandboxAuto, [switch]$Interactive, [ValidateSet('basic','generated','overflow','poison','poison-kill','targets','fallen','defeat','retarget','party3','party4','party4choice')][string]$Fixture = 'basic')
+param([string]$SettingsFile = '', [switch]$SandboxAuto, [switch]$Interactive, [ValidateSet('basic','generated','overflow','poison','poison-kill','targets','fallen','defeat','retarget','party3','party4','party4choice','starter','starter-victory')][string]$Fixture = 'basic')
 $ErrorActionPreference = 'Stop'
-if ($Fixture -ne 'basic' -and ($SandboxAuto -or $Interactive)) { throw '扩展内容场景仅支持固定脚本测试' }
+if ($Interactive -and $Fixture -ne 'basic') { throw '扩展内容场景尚未开放手动入口' }
+if ($SandboxAuto -and $Fixture -notin @('basic','starter')) { throw '完整自动战斗仅支持 basic 和 starter 场景' }
 Set-StrictMode -Version Latest
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if (!$SettingsFile) { $SettingsFile = Join-Path $repo 'local.settings.json' }
@@ -50,8 +51,9 @@ try {
     $waitSeconds = if ($Interactive) { 1860 } else { 240 }
     $jobs | Wait-Job -Timeout $waitSeconds | Out-Null
     foreach ($job in $jobs) {
-        if ($job.State -ne 'Completed') { throw "游戏测试子任务失败：$($job.State)" }
+        # Surface the child's actual exception and report path before the generic job-state fallback.
         Receive-Job -Job $job -ErrorAction Stop
+        if ($job.State -ne 'Completed') { throw "游戏测试子任务失败：$($job.State)" }
     }
     if (!$relay.WaitForExit(10000) -or $relay.ExitCode -ne 0) { throw '协调进程未完成全员确认' }
     foreach ($player in $players) {

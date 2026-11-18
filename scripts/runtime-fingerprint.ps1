@@ -1,5 +1,5 @@
 function Get-SpireRuntimeFingerprint {
-    param([string]$GameJar, [string]$BaseModJar, [string]$ModTheSpireJar, [string]$ModJar, [ValidateSet('basic','generated','overflow','poison','poison-kill','targets','fallen','defeat','retarget','party3','party4','party4choice')][string]$Fixture = 'basic')
+    param([string]$GameJar, [string]$BaseModJar, [string]$ModTheSpireJar, [string]$ModJar, [ValidateSet('basic','generated','overflow','poison','poison-kill','targets','fallen','defeat','retarget','party3','party4','party4choice','starter','starter-victory')][string]$Fixture = 'basic')
     $hashes = @($GameJar, $BaseModJar, $ModTheSpireJar, $ModJar) | ForEach-Object {
         (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
     }

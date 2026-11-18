@@ -42,6 +42,9 @@ final class NetworkCombatSession implements AutoCloseable {
             }
         }
         if (finished) { return; }
+        if (ready && !game.started() && "A".equals(owner) && !proposalPending && pump.getAcceptedSequence()==0) {
+            send("START_BATTLE",new byte[0]);
+        }
         pump.tick();
         ActionPump.PendingChoice choice = pump.getPendingChoice();
         if (choice != null && choice.getActionSequence() != reportedChoice) {
@@ -58,7 +61,7 @@ final class NetworkCombatSession implements AutoCloseable {
             peer.send(WireMessage.ready(session, owner)); finishSent = true;
         }
     }
-    boolean canAct() { return ready && !proposalPending && !game.finished() && game.alive(owner) && !game.ended(owner)
+    boolean canAct() { return ready && game.started() && !proposalPending && !game.finished() && game.alive(owner) && !game.ended(owner)
             && pump.getAcceptedSequence() == acknowledged && acknowledged == committed; }
     boolean choosing() { ActionPump.PendingChoice choice = pump.getPendingChoice();
         return choice != null && owner.equals(choice.getOwnerId()) && !choiceSubmitted; }

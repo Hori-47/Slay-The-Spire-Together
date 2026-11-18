@@ -1,4 +1,4 @@
-param([string]$SettingsFile = '', [switch]$Sandbox, [ValidateSet('basic','generated','overflow','poison','poison-kill','targets','fallen','defeat','retarget','party3','party4','party4choice')][string]$Fixture = 'basic')
+param([string]$SettingsFile = '', [switch]$Sandbox, [ValidateSet('basic','generated','overflow','poison','poison-kill','targets','fallen','defeat','retarget','party3','party4','party4choice','starter','starter-victory')][string]$Fixture = 'basic')
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $recordName = if ($Sandbox) { 'dist/network-sandbox-test.json' } else { 'dist/network-combat-test.json' }
@@ -12,6 +12,7 @@ if ($record.status -ne 'passed' -or $hash -cne $record.artifactSha256 `
 & (Join-Path $PSScriptRoot 'combat-test.ps1') -SettingsFile $SettingsFile -FastMode `
     -ReplayFile $record.replayFile -NetworkSession $record.session -NetworkContentHash $record.runtimeSha256 -SandboxReplay:$Sandbox -TimeoutSeconds 180 -Fixture $Fixture
 $replayReport = if ($Sandbox) { 'dist/combat-replay-sandbox.json' } elseif ($Fixture -eq 'basic') { 'dist/combat-replay.json' } else { "dist/combat-replay-$Fixture.json" }
+if ($Sandbox -and $Fixture -ne 'basic') { $replayReport = $replayReport.Replace('.json', "-$Fixture.json") }
 $replayed = Get-Content -LiteralPath (Join-Path $repo $replayReport) -Raw | ConvertFrom-Json
 if ($replayed.status -ne 'passed' -or ($record.completedHashes -join ',') -cne ($replayed.completedHashes -join ',')) {
     throw '网络记录离线回放不一致'

@@ -1,7 +1,7 @@
 param(
     [string]$SettingsFile = '',
-    [ValidateSet('basic','generated','overflow','poison','poison-kill','targets','fallen','defeat','retarget','party3','party4','party4choice')]
-    [string[]]$Fixtures = @('basic','generated','overflow','poison','poison-kill','targets','fallen','defeat','retarget','party3','party4','party4choice'),
+    [ValidateSet('basic','generated','overflow','poison','poison-kill','targets','fallen','defeat','retarget','party3','party4','party4choice','starter','starter-victory')]
+    [string[]]$Fixtures = @('basic','generated','overflow','poison','poison-kill','targets','fallen','defeat','retarget','party3','party4','party4choice','starter','starter-victory'),
     [switch]$IncludeFullBattle,
     [switch]$ReusePassed
 )
@@ -44,14 +44,14 @@ function Read-VerifiedPair([string]$NetworkPath, [string]$ReplayPath, [string]$F
 
 try {
     $cases = @($Fixtures | Select-Object -Unique)
-    if ($IncludeFullBattle) { $cases += 'full-battle' }
+    if ($IncludeFullBattle) { $cases += @('full-battle','starter-battle') }
     foreach ($case in $cases) {
         if ((Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant() -cne $artifactHash) { throw '测试期间制品改变' }
-        $fullBattle = $case -eq 'full-battle'
-        $fixture = if ($fullBattle) { 'basic' } else { $case }
+        $fullBattle = $case -in @('full-battle','starter-battle')
+        $fixture = if ($case -eq 'starter-battle') { 'starter' } elseif ($fullBattle) { 'basic' } else { $case }
         $suffix = if ($fixture -eq 'basic') { '' } else { "-$fixture" }
-        $networkPath = Join-Path $repo $(if ($fullBattle) { 'dist/network-sandbox-test.json' } else { "dist/network-combat-test$suffix.json" })
-        $replayPath = Join-Path $repo $(if ($fullBattle) { 'dist/combat-replay-sandbox.json' } else { "dist/combat-replay$suffix.json" })
+        $networkPath = Join-Path $repo $(if ($fullBattle) { "dist/network-sandbox-test$suffix.json" } else { "dist/network-combat-test$suffix.json" })
+        $replayPath = Join-Path $repo $(if ($fullBattle) { "dist/combat-replay-sandbox$suffix.json" } else { "dist/combat-replay$suffix.json" })
         $verified = if ($ReusePassed) { Read-VerifiedPair $networkPath $replayPath $fixture } else { $null }
         $reused = $null -ne $verified
         if (!$reused) {

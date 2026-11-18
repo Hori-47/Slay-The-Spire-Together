@@ -6,7 +6,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.util.*;
 
-/** Reads the closed v9 state format without creating game objects or starting graphics. */
+/** Reads closed state formats without creating game objects or starting graphics. */
 public final class StateTraceInspector {
     private final DataInputStream input;
     private final Map<String,Object> fields = new LinkedHashMap<String,Object>();
@@ -31,15 +31,25 @@ public final class StateTraceInspector {
     private void flags(String prefix, String... names) throws IOException { for(String name:names){flag(prefix+name);} }
     private void read() throws IOException {
         String format=input.readUTF();
-        if(!"controlled-vanilla-card-chain/v9".equals(format)) { throw new IOException("Unsupported trace format: "+format); }
+        boolean v10="controlled-vanilla-card-chain/v10".equals(format);
+        if(!v10 && !"controlled-vanilla-card-chain/v9".equals(format)) { throw new IOException("Unsupported trace format: "+format); }
         add("format",format); text("fixture"); add("action",input.readLong()); number("round"); text("phase");
         text("lastEnemyTarget"); number("lastEnemyBlockLoss"); flags("","victory","defeat");
         numbers("","revivedPlayers","enemyTurnIndex","playerPhaseIndex"); text("lastOutcome"); number("poisonKills");
+        if(v10){flag("battleStarted");number("monsterPreparations");}
         int players=count("playerCount",4); if(players<2){throw new IOException("Invalid player count");}
         for(int i=0;i<players;i++){
             String p="players/"+input.readUTF()+"/";
             text(p+"class"); flag(p+"ended"); numbers(p,"generated","health");
             flags(p,"dead","dying","bloodied"); numbers(p,"lastDamageTaken","damagedThisCombat","maxHealth","block","energy","cardsPlayedThisTurn");
+            if(v10){
+                numbers(p,"gameHandSize","energyMaster");
+                int relics=count(p+"relics/count",1000);
+                for(int r=0;r<relics;r++){
+                    String rp=p+"relics/"+r+"/"; text(rp+"id");number(rp+"counter");flags(rp,"usedUp","grayscale");
+                }
+                pile(p+"masterDeck/");
+            }
             powers(p);
             for(String pile:new String[]{"hand","draw","discard","exhaust","limbo"}) { pile(p+pile+"/"); }
             int drawn=count(p+"drawHistory/count",10000); for(int c=0;c<drawn;c++){text(p+"drawHistory/"+c);}

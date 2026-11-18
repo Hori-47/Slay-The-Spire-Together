@@ -43,6 +43,9 @@ final class CombatHarness {
             if (frames > 9000) { throw new IllegalStateException("Frame budget exceeded"); }
             if (pump == null) { begin(); }
             if (peer != null) { receiveNetwork(); propose(); }
+            else if (replayFile.isEmpty() && checked<9 && proposed==checked) {
+                pump.submit(new OrderedCommand(checked+1,scenario.command((int)checked,session(),adapter))); proposed++;
+            }
             pump.tick();
             require(AbstractDungeon.player == ambientPlayer && AbstractDungeon.actionManager == ambientManager
                     && AbstractDungeon.currMapNode == ambientNode && EnergyPanel.totalCount == ambientEnergy
@@ -68,7 +71,7 @@ final class CombatHarness {
             for (ActionPump.Completion completion : pump.completionsAfter(checked)) {
                 long seq = completion.getSequence();
                 if (peer != null) { StateTraceRecorder.record(adapter,seq,completion.getStateHash()); }
-                if (scenario.players()>2) { checkParty(seq); } else if (scenario.death()) { checkDeath(seq); } else if (scenario.targets()) { checkTargets(seq); } else if (scenario.poison()) { checkPoison(seq); } else if (generated) { checkGenerated(seq); } else {
+                if (scenario.starter()) { checkStarter(seq); } else if (scenario.players()>2) { checkParty(seq); } else if (scenario.death()) { checkDeath(seq); } else if (scenario.targets()) { checkTargets(seq); } else if (scenario.poison()) { checkPoison(seq); } else if (generated) { checkGenerated(seq); } else {
                 int[] hp = {92,83,83,83,83,83,83,83,83};
                 int[] ae = {1,1,0,0,0,0,3,3,3};
                 int[] be = {3,2,2,1,0,0,3,3,3};
@@ -104,7 +107,7 @@ final class CombatHarness {
                 checks.add("round " + round + ": " + scenario.name + " assertions and replay passed");
                 if (peer != null) { checks.add("TCP: all nine completion hashes confirmed by both processes"); finish(null); return; }
                 if (++round == 2) { finish(null); }
-                else { pump = null; checked = 0; choiceFrames = 0; }
+                else { pump = null; checked = 0; proposed=0; choiceFrames = 0; }
             }
         } catch (Throwable failure) { failure.printStackTrace(); finish(failure); }
     }
@@ -130,9 +133,6 @@ final class CombatHarness {
             peer = new FramePeer(Integer.parseInt(System.getProperty("spirecoop.networkPort")), session(), networkPlayer,
                     System.getProperty("spirecoop.networkToken"), System.getProperty("spirecoop.runtimeHash"));
             return;
-        }
-        for (int i = 0; i < 9; i++) {
-            pump.submit(new OrderedCommand(i+1, scenario.command(i, session())));
         }
     }
 
@@ -178,7 +178,9 @@ final class CombatHarness {
 
     private void propose() {
         if (!ready || committed >= 9 || proposed > committed) { return; }
-        Command command = scenario.command((int)committed, session());
+        // Dynamic pilot decisions must not inspect a teammate's state while its previous action is running.
+        if (!scenario.owner((int)committed).equals(networkPlayer) || checked!=committed || pump.getAcceptedSequence()!=committed) { return; }
+        Command command = scenario.command((int)committed, session(),adapter);
         if (command.getPlayerId().equals(networkPlayer)) {
             peer.send(WireMessage.command(command)); proposed = committed + 1;
         }
@@ -288,6 +290,28 @@ final class CombatHarness {
                     "All four replicas observe D selection waiting point");
         }
         require(adapter.enemyHealth()==100-hits*6, "All participants share one enemy state");
+    }
+
+    private void checkStarter(long sequence) {
+        int n=(int)sequence;
+        require(adapter.deckCount("A")==10 && adapter.deckCount("B")==12,"Native starter deck sizes");
+        adapter.verifyStarterDeck("A"); adapter.verifyStarterDeck("B");
+        require(adapter.monsterPreparations()==1,"Shared monsters prepare exactly once");
+        if(n==1){
+            require(adapter.handCount("A")==5 && adapter.handCount("B")==7,"Native opening draw and Snake Ring owner");
+            require(adapter.energy("A")==3 && adapter.energy("B")==3,"Opening energy only once");
+        }
+        if("starter-victory".equals(scenario.name)){
+            require(adapter.health("A")== (n<3 ? 2 : n==3 ? 0 : 7),"Revive precedes Burning Blood six-HP victory heal");
+            require(adapter.health("B")==70,"Starting relic heal is owner scoped");
+            require(adapter.won()==(n>=4) && adapter.revivedCount()==(n>=4 ? 1 : 0),"Starter victory lifecycle exactly once");
+            if(n>=5){require("CANCELLED_BATTLE_FINISHED".equals(adapter.lastOutcome()),"Late intents cannot repeat victory relics");}
+        }else{
+            require(adapter.round()==1+(n-1)/2,"Native starter shared rounds");
+            require(adapter.handCount("A")== (n%2==0 ? 0 : 5),"Ironclad native five-card hand");
+            require(adapter.handCount("B")== (n<3 ? 7 : 5),"Snake Ring draws only on battle start");
+            require(adapter.health("A")== (n<3 ? 80 : n<7 ? 77 : 74) && adapter.health("B")==70,"Original enemy turns during starter shuffle");
+        }
     }
 
     private static void require(boolean condition, String message) {

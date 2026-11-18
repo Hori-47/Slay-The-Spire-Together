@@ -12,11 +12,12 @@ param(
     [switch]$Interactive,
     [switch]$SandboxReplay,
     [string]$NetworkHost = '127.0.0.1',
-    [ValidateSet('basic','generated','overflow','poison','poison-kill','targets','fallen','defeat','retarget','party3','party4','party4choice')][string]$Fixture = 'basic'
+    [ValidateSet('basic','generated','overflow','poison','poison-kill','targets','fallen','defeat','retarget','party3','party4','party4choice','starter','starter-victory')][string]$Fixture = 'basic'
 )
 
 $ErrorActionPreference = 'Stop'
-if ($Fixture -ne 'basic' -and ($SandboxAuto -or $Interactive -or $SandboxReplay)) { throw '扩展内容场景仅支持固定脚本测试及回放' }
+if ($Interactive -and $Fixture -ne 'basic') { throw '扩展内容场景尚未开放手动入口' }
+if (($SandboxAuto -or $SandboxReplay) -and $Fixture -notin @('basic','starter')) { throw '完整自动战斗仅支持 basic 和 starter 场景' }
 Set-StrictMode -Version Latest
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if (!$SettingsFile) { $SettingsFile = Join-Path $repo 'local.settings.json' }
@@ -167,7 +168,8 @@ try {
             $passed = $true
             if ($SandboxAuto -or $Interactive) {
                 foreach ($stage in @('initial', 'final')) {
-                    Copy-Item -LiteralPath (Join-Path $runtime "arena-$stage.png") -Destination (Join-Path $repo "dist/sandbox-$NetworkPlayer-$stage.png") -Force
+                    $imageSuffix = if ($Fixture -eq 'basic') { '' } else { "-$Fixture" }
+                    Copy-Item -LiteralPath (Join-Path $runtime "arena-$stage.png") -Destination (Join-Path $repo "dist/sandbox-$NetworkPlayer-$stage$imageSuffix.png") -Force
                 }
             }
             break
