@@ -59,7 +59,7 @@ Compile-Java $mainSources $classes ''
 $testResults = @()
 if (!$SkipTests) {
     Compile-Java $tests $testClasses $classes
-    foreach ($test in @('io.spirecoop.core.CoreSelfTest','io.spirecoop.core.PlayerActionQueuesSelfTest','io.spirecoop.transport.SchedulerSocketSelfTest','io.spirecoop.transport.LoopbackSelfTest','io.spirecoop.transport.CombatRelaySelfTest','io.spirecoop.transport.SocketFramesSelfTest')) {
+    foreach ($test in @('io.spirecoop.core.CoreSelfTest','io.spirecoop.core.PlayerActionQueuesSelfTest','io.spirecoop.core.PlayerQueueDriverSelfTest','io.spirecoop.transport.SchedulerSocketSelfTest','io.spirecoop.transport.LoopbackSelfTest','io.spirecoop.transport.CombatRelaySelfTest','io.spirecoop.transport.SocketFramesSelfTest')) {
         $testFile = Join-Path $testClasses ($test.Replace('.','/') + '.class')
         if (!(Test-Path -LiteralPath $testFile)) { throw "缺少必需测试：$test" }
         & $JavaExe '-cp' ($classes + ';' + $testClasses) $test
