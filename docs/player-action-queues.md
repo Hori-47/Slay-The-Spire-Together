@@ -37,3 +37,15 @@ SchedulerCodec 使用独立版本标记、长度上限和已有命令／选择�
 先为一代适配层建立可恢复动作上下文，保存每个暂停动作的原版 action manager、阶段、选择屏幕和相关玩家统计，并规定跨玩家与共享状态访问。随后编写适配器驱动，在确认的 BEGIN/RESUME 时恢复对应上下文，在真正达到等待或完成边界时报告观察结果，不能让网络线程直接调用游戏对象。
 
 再接生命周期事件协调器和暂停状态校验，最后执行审计中提出的真实实验：A 生存者等待弃牌时，B 能继续伤害／抽牌，A 随后恢复。旧 ActionPump 仍是已验证基线；在这组实验通过前，不把新队列默认用于已有战斗入口，也不声称支持二代完整调度。
+
+### 2026-12-25 真实游戏适配、全四职业与跨战斗验证
+
+已完成 `ResumableVanillaCombatAdapter`（含 `START_BATTLE`、四角色起始遗物、故障机器人法球与观者姿态隔离及 `resumable-vanilla-combat/v2` 快照）、`SchedulerWire`、`SchedulerPeer`、`SchedulerRelay` 与 `MultiQueueCombatHarness`，并通过 `scripts/multi-queue-combat-test.ps1` 在独立隔离的《杀戮尖塔1》进程上通过同一制品（SHA-256 `7e63dcddf2bc7ab2078ad86ceb3ce09d3a3a219daa4ef725d762f8b4b7312de5`）的全部五组实验与各自 2 次离线回放（累计 39 个检查点一致）：
+
+- `concurrent-choice`（2 进程，8 个检查点，`dist/multi-queue-combat-concurrent-choice.json`）：A 生存者暂停弃牌期间，B 完成痛击、打击与结束回合，随后 A 恢复弃牌并进入第 2 回合。
+- `dual-choice`（2 进程，7 个检查点，`dist/multi-queue-combat-dual-choice.json`）：A 与 B 同时暂停在各自原版 `HandCardSelectScreen`，随后反向恢复（B 先、A 后）并推进到第 2 回合。
+- `suspend-kill`（2 进程，3 个检查点，`dist/multi-queue-combat-suspend-kill.json`）：A 暂停期间 B 击杀敌人触发胜利，`END_COMBAT` 通过 `cancelAll()` 安全清空 A 的暂停队列与选牌界面。
+- `party4-all-classes`（4 进程 A/B/C/D，15 个检查点，`dist/multi-queue-combat-party4-all-classes.json`）：铁甲、静默、故障机器人（法球充能/双激发/回合末被动）与观者（纯水奇迹/平静回费/愤怒翻倍隔离）经 `START_BATTLE` 开战并在静默挂起弃牌期间其余三职业并发结算，进入第 2 回合。
+- `multi-combat`（2 进程连续两场，6 个检查点，`dist/multi-queue-combat-multi-combat.json`）：同一组进程完成第 1 场暂停后击杀与 `END_COMBAT` 清理，切换至 `combatId=2` 后显式拒绝第 1 场旧事件并顺利完成第 2 场胜利与双场 2 次离线回放。
+
+下一步应逐步扩大一般战斗接入：接入真实原版战斗房间入口与玩家可操作 UI（手牌/目标/选牌/回合结束接入 `PlayerQueueDriver`）、扩大通用卡牌/药水/遗物/敌人 AI 与目标意图预告，以及设计多人地图同步、奖励与跑塔状态机。

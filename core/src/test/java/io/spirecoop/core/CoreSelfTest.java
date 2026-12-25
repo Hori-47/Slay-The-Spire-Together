@@ -17,6 +17,7 @@ public final class CoreSelfTest {
     public static void main(String[] args) {
         immutableCommandsAndCanonicalBytes();
         cardIntentBoundaries();
+        potionIntentBoundaries();
         sequencingAndRetries();
         concurrentHostSubmission();
         replayAndDivergence();
@@ -27,6 +28,23 @@ public final class CoreSelfTest {
         asyncPumpEarlyChoices();
         asyncPumpFailures();
         System.out.println("CoreSelfTest passed: " + checks + " checks");
+    }
+
+    private static void potionIntentBoundaries() {
+        byte[] encoded = new PotionUseInput(0, "enemy/1").encode();
+        PotionUseInput decoded = PotionUseInput.decode(encoded);
+        check(decoded.getSlot() == 0 && "enemy/1".equals(decoded.getTargetId()), "Targeted potion round-trip");
+        PotionUseInput untargeted = PotionUseInput.decode(new PotionUseInput(2, "").encode());
+        check(untargeted.getSlot() == 2 && untargeted.getTargetId().isEmpty(), "Untargeted potion round-trip");
+        rejects(IllegalArgumentException.class, () -> new PotionUseInput(-1, ""));
+        rejects(IllegalArgumentException.class, () -> new PotionUseInput(10, ""));
+        for (int len = 0; len < encoded.length; len++) {
+            final byte[] partial = Arrays.copyOf(encoded, len);
+            rejects(IllegalArgumentException.class, () -> PotionUseInput.decode(partial));
+        }
+        rejects(IllegalArgumentException.class, () -> PotionUseInput.decode(Arrays.copyOf(encoded, encoded.length + 1)));
+        byte[] badVer = encoded.clone(); badVer[0] = 2;
+        rejects(IllegalArgumentException.class, () -> PotionUseInput.decode(badVer));
     }
 
     private static void cardIntentBoundaries() {

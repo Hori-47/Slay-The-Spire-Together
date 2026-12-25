@@ -22,7 +22,11 @@ public final class IsolatedAchievementPatch {
         };
     }
     public static boolean allowMissingDungeon() {
-        if (!"vanilla-combat-v1".equals(System.getProperty("spirecoop.harness"))) { return false; }
+        if (ResumableVanillaCombatAdapter.isActiveScope() || CoopRunArena.isActive()) { return true; }
+        String harness = System.getProperty("spirecoop.harness");
+        String mqArena = System.getProperty("spirecoop.mqArena");
+        String coopRun = System.getProperty("spirecoop.coopRun");
+        if (!"vanilla-combat-v1".equals(harness) && !"multi-queue-v1".equals(harness) && mqArena == null && coopRun == null) { return false; }
         try { IsolatedRuntime.require(); }
         catch (Exception error) { throw new IllegalStateException("Invalid isolated achievement context", error); }
         return true;

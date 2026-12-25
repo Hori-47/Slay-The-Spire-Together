@@ -29,10 +29,10 @@ public final class GameApiSelfTest {
         check("com.megacrit.cardcrawl.orbs.AbstractOrb", "ID", "passiveAmount", "evokeAmount");
         check("com.megacrit.cardcrawl.powers.AbstractPower", "ID", "amount", "type");
         check("com.megacrit.cardcrawl.map.MapRoomNode", "room");
-        check("com.megacrit.cardcrawl.rooms.AbstractRoom", "phase", "monsters");
+        check("com.megacrit.cardcrawl.rooms.AbstractRoom", "phase", "monsters", "cannotLose");
         check("com.megacrit.cardcrawl.monsters.MonsterGroup", "monsters");
         check("com.megacrit.cardcrawl.monsters.AbstractMonster", "id", "nextMove", "intent", "isEscaping",
-                "name", "currentHealth", "maxHealth", "currentBlock", "isDead", "isDying", "powers");
+                "name", "currentHealth", "maxHealth", "currentBlock", "isDead", "isDying", "halfDead", "powers");
         check("com.megacrit.cardcrawl.actions.GameActionManager", "turn");
         check("com.megacrit.cardcrawl.random.Random", "counter");
         check("com.evacipated.cardcrawl.modthespire.Loader", "MODINFOS");

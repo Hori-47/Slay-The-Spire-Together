@@ -2,9 +2,33 @@
 
 目标：让《杀戮尖塔1》的原版内容支持 2–4 人合作，联机设计参照固定版本《杀戮尖塔2》。这是独立项目，不依赖 Together in Spire，也不包含它的代码。
 
-**当前为 0.1.0 受限战斗原型，尚不能完整合作跑塔。** 已实现独立同步核心、诊断模组和 2–4 个独立游戏进程的 TCP 战斗测试。受控场景已接入生成卡牌、消耗、多目标、中毒、队友阵亡与战后复活；双人自动战斗可完成六回合胜利并离线回放。操作入口和实验性局域网启动脚本已编写，尚未通过人工输入与跨机验收。
+**当前版本（0.1.0-dev，制品 SHA-256 `0de35069...`）已完成向《杀戮尖塔 2》（`sts2.xml`）原生联机架构的全面对齐迁移**：
+- **100% 原生 1 代局外 Screen 适配（零手抄局外规则与自绘小地图）**：
+  - 通过 SpirePatch 直接接管 1 代原版真实地牢（`Exordium`/`TheCity`/`TheBeyond`/`TheEnding`）与局外界面——`DungeonMapScreen`（含原版 7 列羊皮纸地图与队友金色投票角标 `[A]`/`[B]`）、`NeowRoom`、`ShopScreen`、`CampfireUI`（含 Recall 红钥匙）、`TreasureRoom` / `TreasureRoomBoss`（含蓝钥匙）、`AbstractEvent` 与 `CombatRewardScreen`（含燃烧精英绿钥匙），玩家玩到的是 100% 原版美术与全量原版局外遗物/事件逻辑。
+  - `NativeSaveIsolationPatch` 完整拦截 `SaveAndContinue`（`save` / `deleteSave` / `saveExistsAndNotCorrupted`），联机状态由独立带 SHA-256 防篡改校验的 `NativeCoopSave` 管理，绝不触碰原版单人存档。
+- **严格对齐 2 代的两层 RNG 与开战前同步窗口**：
+  - **两层 RNG 拆分**：`RunRngSet`（全局共享、跨场次连续推进，映射至 `mapRng` / `monsterRng` / `monsterHpRng` / `aiRng` / `shuffleRng` / `cardRandomRng` / 战内 `miscRng` / 战内 `potionRng`）+ 每玩家独立的 `PlayerRngSet`（映射至 `cardRng` / `potionRng` / `merchantRng` / `relicRng` / `treasureRng` / `eventRng` / 局外 `miscRng` 及保底修正值），确保各玩家在原版商店/奖励/宝箱/事件中独立操作互不干扰，同时共享地图与怪物池逐字节一致。
+  - **开战前同步窗口（`CombatStateSynchronizer` + `NativeRunRelay`）**：进入原版 `MonsterRoom` / `MonsterRoomElite` / `MonsterRoomBoss` 时由 `NativeCombatBridgePatch` 自动拦截，进入 `SyncPlayerData` + 房主门控 `SyncRng` 同步窗口（支持早到缓冲、变异锁与断线解锁），随后以全员一致快照与连续 `RunRngSet` 启动多队列确定性战斗（`PlayerActionQueues` + `PlayerQueueDriver` + `ResumableVanillaCombatAdapter`，复用原版角色/怪物/手牌渲染管线），战后自动写回 `AbstractDungeon.player`（含血量、金币、遗物 counter、牌组永久变化、药水）并无缝弹出原版 `CombatRewardScreen`。
+  - **全员准备屏障与第 4 层全员三钥匙规则**：`ProceedButton` 接入全员 Ready 屏障（提前点击者显示 `Wait (1/2)`，全员就绪后同步打开地图或切幕）；原生 Act 3 Boss 出口与顶部队友状态条严格执行**全员各自集齐红/蓝/绿三把钥匙**才解锁第 4 幕（`TheEnding`），A20 自动衔接第 3 幕双 Boss 连战。
 
-2026-11-26 恢复公共机制开发，新增独立玩家队列与事件协议并通过核心／TCP 测试，尚未接入真实游戏多队列执行。既有初始牌组版本已完成双人四回合胜利、28 个动作一致及两次独立回放；该版本整批回归尚未完成。准确证据范围见 [开发状态](docs/milestones.md)，新调度设计见 [独立玩家队列](docs/player-action-queues.md)。
+**如何使用（通过 ModTheSpire 加载）：**
+1. 将 `dist/SpireCoop-0.1.0-dev.jar` 放入 ModTheSpire 的 `mods/` 目录，与 `BaseMod` 一同勾选启动原版《杀戮尖塔 1》。
+2. 进入游戏主菜单后，点击右下角 **CO-OP MULTIPLAYER [F7]** 按钮（或按 `F7`）打开原生联机大厅：
+   - **所有玩家**：先在顶部选择自己的角色（Ironclad / The Silent / Defect / Watcher）。
+   - **房主（Player A）**：选择人数（2–4P）、进阶等级（A0–A20）与网络监听（LAN `0.0.0.0` / 本机 `127.0.0.1`），点击 **HOST NATIVE CO-OP**；`SPIRECOOP2|...` 邀请码会自动复制到剪贴板。
+   - **队友（Player B/C/D）**：选择玩家槽位，点击 **Paste SPIRECOOP2 Invite** 粘贴邀请码并点击 **CONNECT & JOIN**；全员握手完成后自动进入 100% 原版 1 代地牢。
+   - **局内操作**：共享地图上点击节点投票（金色 `[A]`/`[B]` 角标实时同步）；局外商店/篝火/宝箱/事件/奖励在原版界面自由操作，点击原版 `Proceed` 进入全员准备；战斗内使用 `1–0` 出牌、`F1–F5` 喝药、`Tab` 切目标、`E` 结束回合。
+
+**自动化实机验收摘要（同一制品 `0de35069992e0c083c930170b4389f64d381764a81d2ebe8758abd6b02d423bd`）：**
+- **纯 Java + 真实 TCP + 游戏 API 元数据 13 项全通**（见 `dist/build-report.json`）：含 `CombatStateSyncSelfTest`（37 项：两层 RNG 隔离与连续推进、全员三钥匙判定、`CombatStateSynchronizer` 早到缓冲/变异锁/房主门控释放 `SyncRng`/断线解锁、`NativeCoopSave` 防篡改校验）、`NativeRunRelaySelfTest`（真实 TCP 地图共识 + 2 轮 `CombatStateSynchronizer` + 嵌入多队列战斗）、既有 `Core`/`PlayerActionQueues`/`PlayerQueueDriver`/`CoopRun`/`RunRelay` 全部自测及 `GameApiSelfTest` 102/102。
+- **全部 6 组隔离多进程真实 STS1 实机套件同一制品 100% 通过**：
+  1. `native-sync-combat`（2 进程 + 2x 离线复放，21 个同步+战斗哈希，`dist/native-sync-combat.json`）：验证两场连续原版战斗（`Jaw Worm` → `Cultist`）间 `RunRngSet` 连续推进（`ai=1,shuffle=3` → `ai=3,shuffle=8`）、早到缓冲与房主门控 `SyncRng`、药水消耗写回及全员三钥匙状态切换。
+  2. `native-map-sync`（2 进程，`dist/native-map-sync.json`，实拍 `dist/native-vanilla-map.png`）：验证 `SaveAndContinue` 零单人存档写入、双端生成逐字节一致原版 7 列地图（`b96469af8b306b0c`）、原版羊皮纸地图投票角标与分歧裁决同步进房。
+  3. `native-rooms`（2 进程，`dist/native-rooms.json`，实拍 `dist/native-vanilla-shop.png` 与 `dist/native-vanilla-campfire.png`）：验证 `ProceedButton` 全员准备屏障、双端独立 `PlayerRngSet.shops()` 生成不同原版商店库存、原版篝火（含 `Rest` / `Smith` / `Recall` 红钥匙与左上原生三钥匙三角槽）、宝箱与原版事件（`GremlinMatchGame`）。
+  4. `native-full-bridge`（2 进程，20 个同步+战斗哈希，`dist/native-full-bridge.json`，实拍 `dist/native-vanilla-rewards.png`）：验证完整端到端原生链路（原版地图投票 → 自动拦截真实 Floor 1 `MonsterRoom` → `CombatStateSynchronizer` → 多队列战斗胜出 → 写回 `AbstractDungeon.player` 与连续 `RunRngSet` → 自动弹出原版 `CombatRewardScreen` + 实机验证缺钥匙锁定 / 全员集齐解锁第 4 幕）。
+  5. `vanilla-act4-heart`（2 进程 + 2x 离线复放，6 边界，`dist/multi-queue-combat-vanilla-act4-heart.json`）：500 项全量原版 ID + 336 卡牌类型 + **110 组 A0/A20 全原版遭遇活体实例化校验** + A20 腐化之心 + 尖塔之盾。
+  6. `vanilla-splits-rebirth`（2 进程 + 2x 离线复放，7 边界，`dist/multi-queue-combat-vanilla-splits-rebirth.json`）：史莱姆老大动态分裂 + 觉醒者二阶段 300 HP 重生。
+- **未验收边界（诚实声明）**：上述实机测试均为本机隔离多进程 + `127.0.0.1` TCP 自动化验收；主菜单 `CoopMainMenuUI` 人工鼠标点选建房/加房、跨机局域网实连、长局 1–4 幕完整人工手玩通关（含事件内触发战斗与读档恢复实操）以及 Steam 房间匹配尚未进行人工实操验收。详细分层记录见 [开发状态](docs/milestones.md)，调度架构见 [独立玩家队列](docs/player-action-queues.md)。
 
 ## 已实现
 

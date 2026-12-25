@@ -8,6 +8,6 @@ import com.megacrit.cardcrawl.screens.mainMenu.MainMenuScreen;
 public final class SandboxMenuPatch {
     @SpirePrefixPatch
     public static SpireReturn<Void> before() {
-        return SandboxArena.isActive() ? SpireReturn.<Void>Return(null) : SpireReturn.<Void>Continue();
+        return (SandboxArena.isActive() || MultiQueueArena.isActive() || CoopRunArena.isActive()) ? SpireReturn.<Void>Return(null) : SpireReturn.<Void>Continue();
     }
 }

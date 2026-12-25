@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$SettingsFile = '',
     [string]$WorkDir = '',
     [string[]]$RunId = @(),
@@ -37,7 +37,7 @@ $sourceJre = [IO.Path]::GetFullPath((Join-Path $settings.gameDir 'jre'))
 Assert-PlainPath $sourceJre
 foreach ($file in Get-ChildItem -LiteralPath $sourceJre -File -Recurse -Force) {
     Assert-PlainPath $file.FullName
-    $relative = [IO.Path]::GetRelativePath($sourceJre, $file.FullName)
+    $relative = $file.FullName.Substring($sourceJre.Length).TrimStart('\','/')
     $sourceFiles[(Join-Path 'jre' $relative)] = $file.FullName
 }
 $sources = @{}

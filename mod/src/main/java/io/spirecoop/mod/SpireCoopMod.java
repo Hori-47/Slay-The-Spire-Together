@@ -25,8 +25,16 @@ public final class SpireCoopMod implements PostInitializeSubscriber,
     private boolean renderingFailed;
     private List<String> loadedMods;
     private final CombatHarness harness = new CombatHarness();
+    private final MultiQueueCombatHarness multiQueue = new MultiQueueCombatHarness();
+    private final MultiQueueArena multiQueueArena = new MultiQueueArena();
+    private final CoopRunArena coopRunArena = new CoopRunArena();
+    private final CoopMainMenuUI coopMainMenu = new CoopMainMenuUI(coopRunArena);
     private final SandboxArena sandbox = new SandboxArena();
     private final RecordedBattleHarness recordedBattle = new RecordedBattleHarness();
+    private final NativeSyncCombatHarness nativeSyncHarness = new NativeSyncCombatHarness();
+    private final NativeMapTestHarness nativeMapHarness = new NativeMapTestHarness();
+    private final NativeRoomsTestHarness nativeRoomsHarness = new NativeRoomsTestHarness();
+    private final NativeFullBridgeHarness nativeFullBridgeHarness = new NativeFullBridgeHarness();
 
     public static void initialize() {
         BaseMod.subscribe(new SpireCoopMod());
@@ -35,7 +43,7 @@ public final class SpireCoopMod implements PostInitializeSubscriber,
     @Override
     public void receivePostInitialize() {
         loadedMods = SnapshotCollector.loadedModIds();
-        LOG.info("Spire Coop development diagnostics loaded. Full cooperative runs are not implemented; isolated combat prototype available.");
+        LOG.info("Spire Coop loaded. Press F7 or click CO-OP MULTIPLAYER on the Main Menu to host/join a 2-4 player vanilla co-op run.");
         LOG.info("F8: diagnostic panel; F9: read-only JSON snapshot. Output: " + writer.directory());
         LOG.info("Target scope: vanilla content only. This build does not enforce content restrictions.");
         LOG.info("Loaded mods: " + loadedMods);
@@ -52,8 +60,20 @@ public final class SpireCoopMod implements PostInitializeSubscriber,
     @Override
     public void receivePostUpdate() {
         harness.tick();
+        multiQueue.tick();
+        multiQueueArena.tick();
+        coopRunArena.tick();
+        coopMainMenu.tick();
         sandbox.tick();
         recordedBattle.tick();
+        nativeSyncHarness.tick();
+        NativeCoopSession activeNative = NativeCoopSession.get();
+        if (activeNative != null) {
+            activeNative.tick();
+        }
+        nativeMapHarness.tick();
+        nativeRoomsHarness.tick();
+        nativeFullBridgeHarness.tick();
         if (Gdx.input == null) {
             return;
         }
@@ -74,6 +94,12 @@ public final class SpireCoopMod implements PostInitializeSubscriber,
     @Override
     public void receivePostRender(SpriteBatch batch) {
         sandbox.render(batch);
+        multiQueueArena.render(batch);
+        coopRunArena.render(batch);
+        coopMainMenu.render(batch);
+        nativeMapHarness.onPostRender();
+        nativeRoomsHarness.onPostRender();
+        nativeFullBridgeHarness.onPostRender();
         if (!panelVisible || renderingFailed) {
             return;
         }
